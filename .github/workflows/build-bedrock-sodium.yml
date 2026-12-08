@@ -94,7 +94,7 @@ jobs:
               # Validate the bundled icon as a real decodable PNG, not just a ZIP entry.
               import struct, zlib
               png = archive.read("bedrock_sodium/icon.png")
-              assert png[:8] == b"\\x89PNG\\r\\n\\x1a\\n"
+              assert list(png[:8]) == [137, 80, 78, 71, 13, 10, 26, 10]
               offset = 8
               idat = bytearray()
               ihdr = None
