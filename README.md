@@ -18,7 +18,7 @@ This changes UI animation timing only. It does not shorten world loading, networ
 
 Source: native-mods/bedrock-sodium/
 
-GitHub Actions builds sodium-plus-1.3.2-arm64-v8a.levipack for ARM64 and Bedrock 1.26.66. The device scan selects Maximum FPS, Balanced or Conservative based on reported memory and cores. Manual settings remain editable and override subsequent scans until reset.
+GitHub Actions builds sodium-plus-1.3.3-arm64-v8a.levipack for ARM64 and Bedrock 1.26.66. The device scan selects Maximum FPS, Balanced or Conservative based on reported memory and cores. Manual settings remain editable and override subsequent scans until reset.
 
 The redundant GL state caches are experimental and only enabled if their complete EGL/GL hook sets install. Sodium+ also exposes independent 1–92 chunk camera-distance limits for entities and block entities when the matching Bedrock renderer hooks install; these limits do not change loaded terrain or server simulation distance. Compare frame-time and watch for texture/rendering glitches. VSync-off mode can increase heat and battery use.
 
