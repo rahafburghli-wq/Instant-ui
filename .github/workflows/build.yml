@@ -1,0 +1,33 @@
+name: Build Instant UI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Validate source and tests
+        run: python -m unittest discover -s tests -v
+      - name: Build .mcpack
+        run: python tools/build_pack.py
+      - name: Upload resource pack
+        uses: actions/upload-artifact@v4
+        with:
+          name: InstantUI-Bedrock-1.26.66
+          path: dist/InstantUI-Bedrock-1.26.66.mcpack
+          if-no-files-found: error
+          retention-days: 30
