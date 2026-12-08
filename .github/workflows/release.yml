@@ -110,11 +110,11 @@ jobs:
               assert manifest["entry"] == "libbedrock_sodium.so"
               patterns = manifest["minecraft_versions"]
               assert patterns == ["1.26.66*"], patterns
-              matcher = re.compile("^" + re.escape(patterns[0]).replace(r"\\*", ".*") + "$")
-              assert matcher.fullmatch("1.26.66")
-              assert matcher.fullmatch("1.26.66.0")
-              assert matcher.fullmatch("1.26.66.0-XIAOMI")
-              assert not matcher.fullmatch("1.26.67")
+              prefix = patterns[0][:-1] if patterns[0].endswith("*") else patterns[0]
+              assert "1.26.66".startswith(prefix)
+              assert "1.26.66.0".startswith(prefix)
+              assert "1.26.66.0-XIAOMI".startswith(prefix)
+              assert not "1.26.67".startswith(prefix)
           PY
       - name: Upload LeviPack
         uses: actions/upload-artifact@v4
