@@ -1,4 +1,5 @@
 #include "mod/BedrockSodium.h"
+#include "optimizer/DeviceProfile.h"
 
 #include <EGL/egl.h>
 #include <GLES3/gl3.h>
@@ -10,6 +11,7 @@
 #include <cstdio>
 #include <dlfcn.h>
 #include <limits>
+#include <mutex>
 #include <string>
 #include <string_view>
 
@@ -35,6 +37,11 @@ std::atomic<bool> gShowFps{true};
 std::atomic<bool> gDisableVsync{false};
 std::atomic<bool> gProgramBindCache{false};
 std::atomic<bool> gProgramBindCacheReady{false};
+std::atomic<bool> gAutoOptimize{true};
+std::atomic<bool> gManualVsyncOverride{false};
+std::atomic<bool> gManualCacheOverride{false};
+std::mutex gDeviceProfileMutex;
+optimizer::DeviceProfile gDeviceProfile;
 std::atomic<std::uint64_t> gContextEpoch{1};
 std::atomic<std::uint64_t> gSkippedProgramBinds{0};
 std::atomic<float> gFps{0.0f};
@@ -222,16 +229,182 @@ void onModuleToggle(std::string_view, bool enabled) {
     gModuleEnabled.store(enabled, std::memory_order_relaxed);
 }
 
+void refreshSettingsSchema();
+
+void applyAutomaticProfile() {
+    optimizer::DeviceProfile profile = optimizer::scanDevice();
+    {
+        std::lock_guard<std::mutex> lock(gDeviceProfileMutex);
+        gDeviceProfile = profile;
+    }
+
+    if (gAutoOptimize.load(std::memory_order_relaxed)) {
+        const bool balancedOrBetter =
+            profile.tier == optimizer::Tier::Balanced ||
+            profile.tier == optimizer::Tier::High;
+        const bool highPerformance = profile.tier == optimizer::Tier::High;
+        if (!gManualCacheOverride.load(std::memory_order_relaxed)) {
+            const bool useCache = balancedOrBetter &&
+                gProgramBindCacheReady.load(std::memory_order_acquire);
+            gProgramBindCache.store(useCache, std::memory_order_relaxed);
+        }
+        if (!gManualVsyncOverride.load(std::memory_order_relaxed)) {
+            // Keep normal frame pacing on conservative/balanced devices.
+            // Only high-capability devices receive the uncapped-FPS profile.
+            gDisableVsync.store(highPerformance, std::memory_order_relaxed);
+        }
+    }
+
+    refreshSettingsSchema();
+}
+
 void onConfigChanged(std::string_view, std::string_view key,
                      std::string_view value) {
     const bool enabled = parseBool(value);
     if (key == "show_fps") {
         gShowFps.store(enabled, std::memory_order_relaxed);
     } else if (key == "disable_vsync") {
+        gManualVsyncOverride.store(true, std::memory_order_relaxed);
         gDisableVsync.store(enabled, std::memory_order_relaxed);
     } else if (key == "program_bind_cache") {
-        gProgramBindCache.store(enabled, std::memory_order_relaxed);
+        gManualCacheOverride.store(true, std::memory_order_relaxed);
+        gProgramBindCache.store(
+            enabled && gProgramBindCacheReady.load(std::memory_order_acquire),
+            std::memory_order_relaxed);
+    } else if (key == "auto_optimize") {
+        gAutoOptimize.store(enabled, std::memory_order_relaxed);
+        if (enabled) applyAutomaticProfile();
+        else refreshSettingsSchema();
+        return;
+    } else if (key == "scan_device") {
+        applyAutomaticProfile();
+        return;
+    } else if (key == "reset_manual_overrides") {
+        gManualVsyncOverride.store(false, std::memory_order_relaxed);
+        gManualCacheOverride.store(false, std::memory_order_relaxed);
+        if (gAutoOptimize.load(std::memory_order_relaxed)) {
+            applyAutomaticProfile();
+        } else {
+            gDisableVsync.store(false, std::memory_order_relaxed);
+            gProgramBindCache.store(false, std::memory_order_relaxed);
+            refreshSettingsSchema();
+        }
+        return;
     }
+    refreshSettingsSchema();
+}
+
+void addInfoNode(pl::modmenu::ConfigSchemaBuilder &schema,
+                 std::string id, std::string category,
+                 std::string title, std::string description) {
+    pl::modmenu::ConfigNodeV2 node;
+    node.id = std::move(id);
+    node.category = std::move(category);
+    node.title = std::move(title);
+    node.description = std::move(description);
+    node.type = pl::modmenu::ConfigControlTypeV2::Info;
+    schema.node(std::move(node));
+}
+
+void refreshSettingsSchema() {
+    if (!gMod.load(std::memory_order_acquire)) return;
+
+    optimizer::DeviceProfile profile;
+    {
+        std::lock_guard<std::mutex> lock(gDeviceProfileMutex);
+        profile = gDeviceProfile;
+    }
+
+    pl::modmenu::ConfigSchemaBuilder schema;
+    schema.category("automatic", "Automatic optimization",
+                    "Detects your Android device and selects a safe performance profile.")
+          .category("manual", "Manual settings",
+                    "Manual changes override the matching automatic setting until reset.")
+          .defaultCategory("automatic");
+
+    pl::modmenu::ConfigNodeV2 autoNode;
+    autoNode.id = "auto_optimize";
+    autoNode.key = "auto_optimize";
+    autoNode.category = "automatic";
+    autoNode.title = "Automatic optimization";
+    autoNode.description = "Scan device capabilities and apply the recommended Sodium+ profile.";
+    autoNode.type = pl::modmenu::ConfigControlTypeV2::Toggle;
+    autoNode.defaultValue = "true";
+    autoNode.currentValue = gAutoOptimize.load(std::memory_order_relaxed) ? "true" : "false";
+    autoNode.hasCurrentValue = true;
+    schema.node(std::move(autoNode));
+
+    addInfoNode(schema, "device_info", "automatic", "Detected device",
+                profile.summary());
+
+    pl::modmenu::ConfigNodeV2 scanButton;
+    scanButton.id = "scan_device";
+    scanButton.key = "scan_device";
+    scanButton.category = "automatic";
+    scanButton.title = "Scan device and apply profile";
+    scanButton.description = "Re-read the Android model, SoC, RAM and CPU core count.";
+    scanButton.type = pl::modmenu::ConfigControlTypeV2::Button;
+    scanButton.actionValue = "scan";
+    schema.node(std::move(scanButton));
+
+    pl::modmenu::ConfigNodeV2 resetButton;
+    resetButton.id = "reset_manual_overrides";
+    resetButton.key = "reset_manual_overrides";
+    resetButton.category = "automatic";
+    resetButton.title = "Reset manual overrides";
+    resetButton.description = "Return VSync and GL program caching to automatic control.";
+    resetButton.type = pl::modmenu::ConfigControlTypeV2::Button;
+    resetButton.actionValue = "reset";
+    schema.node(std::move(resetButton));
+
+    const std::string overrideStatus =
+        std::string("VSync: ") +
+        (gManualVsyncOverride.load(std::memory_order_relaxed) ? "Manual" : "Automatic") +
+        " | GL program cache: " +
+        (gManualCacheOverride.load(std::memory_order_relaxed) ? "Manual" : "Automatic");
+    addInfoNode(schema, "override_status", "automatic", "Control status",
+                overrideStatus);
+
+    pl::modmenu::ConfigNodeV2 fpsNode;
+    fpsNode.id = "show_fps";
+    fpsNode.key = "show_fps";
+    fpsNode.category = "manual";
+    fpsNode.title = "FPS / frame-time HUD";
+    fpsNode.description = "Show the in-game performance overlay.";
+    fpsNode.type = pl::modmenu::ConfigControlTypeV2::Toggle;
+    fpsNode.defaultValue = "true";
+    fpsNode.currentValue = gShowFps.load(std::memory_order_relaxed) ? "true" : "false";
+    fpsNode.hasCurrentValue = true;
+    schema.node(std::move(fpsNode));
+
+    pl::modmenu::ConfigNodeV2 vsyncNode;
+    vsyncNode.id = "disable_vsync";
+    vsyncNode.key = "disable_vsync";
+    vsyncNode.category = "manual";
+    vsyncNode.title = "Disable VSync";
+    vsyncNode.description = "May raise uncapped FPS, but can increase battery use, heat and frame-time variance.";
+    vsyncNode.type = pl::modmenu::ConfigControlTypeV2::Toggle;
+    vsyncNode.defaultValue = "false";
+    vsyncNode.currentValue = gDisableVsync.load(std::memory_order_relaxed) ? "true" : "false";
+    vsyncNode.hasCurrentValue = true;
+    schema.node(std::move(vsyncNode));
+
+    pl::modmenu::ConfigNodeV2 cacheNode;
+    cacheNode.id = "program_bind_cache";
+    cacheNode.key = "program_bind_cache";
+    cacheNode.category = "manual";
+    cacheNode.title = "Skip redundant GL program binds";
+    cacheNode.description = "Experimental. Requires every EGL/context/program hook to install; turn it off if rendering glitches occur.";
+    cacheNode.type = pl::modmenu::ConfigControlTypeV2::Toggle;
+    cacheNode.defaultValue = "false";
+    cacheNode.currentValue = gProgramBindCache.load(std::memory_order_relaxed) ? "true" : "false";
+    cacheNode.hasCurrentValue = true;
+    schema.node(std::move(cacheNode));
+
+    addInfoNode(schema, "profile_policy", "automatic", "How the profile works",
+                "Conservative devices keep experimental caching off. Balanced/High devices use it only when every required hook is ready. High devices also disable VSync for uncapped FPS. Manual controls above always take priority.");
+
+    pl::modmenu::setConfigSchemaJson(ModuleId, schema.toJson());
 }
 
 } // namespace detail
@@ -245,7 +418,7 @@ BedrockSodiumMod::BedrockSodiumMod()
     : mSelf(*ll::mod::NativeMod::current()) {}
 
 bool BedrockSodiumMod::load() {
-    mSelf.getLogger().info("Bedrock Sodium 1.0.0 loaded for arm64-v8a / Minecraft 1.26.66");
+    mSelf.getLogger().info("Sodium+ 1.1.0 loaded for arm64-v8a / Minecraft 1.26.66");
     return true;
 }
 
@@ -254,26 +427,21 @@ bool BedrockSodiumMod::enable() {
     detail::gModuleEnabled.store(true, std::memory_order_relaxed);
 
     const bool registered = pl::modmenu::ModuleBuilder(
-        std::string(detail::ModuleId), "Bedrock Sodium")
+        std::string(detail::ModuleId), "Sodium+")
         .modId(mSelf.getId())
-        .description("Sodium-inspired EGL/GLES optimizations for Bedrock. Experimental GL caching is off by default.")
+        .description("Device-aware Android performance profiles with editable manual EGL/GLES controls.")
         .defaultEnabled(true)
         .onToggle(detail::onModuleToggle)
         .onConfigChanged(detail::onConfigChanged)
-        .config("show_fps", "FPS / frame-time HUD",
-                pl::modmenu::ConfigType::Toggle, "true")
-        .config("disable_vsync", "Disable VSync (higher power use)",
-                pl::modmenu::ConfigType::Toggle, "false")
-        .config("program_bind_cache", "Skip redundant GL program binds (experimental)",
-                pl::modmenu::ConfigType::Toggle, "false")
         .registerModule();
 
     mModuleRegistered.store(registered, std::memory_order_release);
     if (!registered) {
-        mSelf.getLogger().error("Failed to register Bedrock Sodium in LeviLauncher's Mod Menu");
+        mSelf.getLogger().error("Failed to register Sodium+ in LeviLauncher's Mod Menu");
     }
 
     const bool hooksReady = installHooks();
+    detail::applyAutomaticProfile();
     if (!hooksReady) {
         mSelf.getLogger().warn("EGL swap hook unavailable; FPS HUD and frame sampling will be unavailable");
     }
@@ -281,7 +449,7 @@ bool BedrockSodiumMod::enable() {
         mSelf.getLogger().warn("GL program-bind cache unavailable; it remains safely disabled");
     }
 
-    mSelf.getLogger().info("Bedrock Sodium enabled; EGL present hook: {}",
+    mSelf.getLogger().info("Sodium+ enabled; EGL present hook: {}",
                            hooksReady ? "ready" : "unavailable");
     return true;
 }
@@ -297,6 +465,7 @@ bool BedrockSodiumMod::disable() {
     if (mModuleRegistered.exchange(false, std::memory_order_acq_rel)) {
         pl::modmenu::submitDrawCommands(
             detail::ModuleId, std::span<const pl::modmenu::DrawCommand>{});
+        pl::modmenu::clearConfigSchema(detail::ModuleId);
         pl::modmenu::unregisterModule(detail::ModuleId);
     }
     return true;
@@ -305,7 +474,7 @@ bool BedrockSodiumMod::disable() {
 bool BedrockSodiumMod::unload() {
     disable();
     closeGraphicsLibraries();
-    mSelf.getLogger().info("Bedrock Sodium unloaded");
+    mSelf.getLogger().info("Sodium+ unloaded");
     return true;
 }
 
@@ -471,11 +640,11 @@ void BedrockSodiumMod::refreshOverlay() {
     char overlayText[160]{};
     if (fps > 0.0f) {
         std::snprintf(overlayText, sizeof(overlayText),
-                      "Bedrock Sodium | %.0f FPS | %.2f ms | GL skips: %llu | %s",
+                      "Sodium+ | %.0f FPS | %.2f ms | GL skips: %llu | %s",
                       fps, frameMs, static_cast<unsigned long long>(skipped), cacheStatus);
     } else {
         std::snprintf(overlayText, sizeof(overlayText),
-                      "Bedrock Sodium | measuring FPS...");
+                      "Sodium+ | measuring FPS...");
     }
 
     const std::array<pl::modmenu::DrawCommand, 1> commands{{
