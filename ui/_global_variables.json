@@ -4,5 +4,6 @@
   "$transition_time_push": 0.0,
   "$transition_time_pop": 0.0,
   "$container_transition_time_push": 0.0,
-  "$container_transition_time_pop": 0.0
+  "$container_transition_time_pop": 0.0,
+  "$loading_bar_transition": 0.0
 }

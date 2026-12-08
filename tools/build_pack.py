@@ -16,6 +16,7 @@ EXPECTED_VARIABLES = {
     "$transition_time_pop",
     "$container_transition_time_push",
     "$container_transition_time_pop",
+    "$loading_bar_transition",
 }
 
 

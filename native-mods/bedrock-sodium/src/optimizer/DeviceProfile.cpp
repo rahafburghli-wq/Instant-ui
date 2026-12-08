@@ -19,7 +19,7 @@ std::string DeviceProfile::tierName() const {
     switch (tier) {
         case Tier::Conservative: return "Conservative";
         case Tier::Balanced: return "Balanced";
-        case Tier::High: return "High performance";
+        case Tier::High: return "Maximum FPS";
         case Tier::Unknown: default: return "Unknown / safe fallback";
     }
 }
@@ -54,9 +54,10 @@ DeviceProfile scanDevice() {
     }
     const long cores = sysconf(_SC_NPROCESSORS_ONLN);
     if (cores > 0 && cores < 1024) profile.cpuCores = static_cast<int>(cores);
-    if (profile.ramBytes >= 8ULL * GiB && profile.cpuCores >= 8) {
+    if (profile.ramBytes >= 5ULL * GiB && profile.cpuCores >= 8) {
+        // Six-GB retail devices may expose slightly under 6 GiB to Android.
         profile.tier = Tier::High;
-    } else if (profile.ramBytes >= 5ULL * GiB && profile.cpuCores >= 6) {
+    } else if (profile.ramBytes >= 4ULL * GiB && profile.cpuCores >= 6) {
         profile.tier = Tier::Balanced;
     } else if (profile.ramBytes > 0 || profile.cpuCores > 0) {
         profile.tier = Tier::Conservative;

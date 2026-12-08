@@ -40,6 +40,9 @@ private:
     pl::memory::HookHandle mUseProgramHook;
     pl::memory::HookHandle mDeleteProgramHook;
     pl::memory::HookHandle mLinkProgramHook;
+    pl::memory::HookHandle mActiveTextureHook;
+    pl::memory::HookHandle mBindTextureHook;
+    pl::memory::HookHandle mDeleteTexturesHook;
 
     std::atomic<bool> mModuleRegistered{false};
 };

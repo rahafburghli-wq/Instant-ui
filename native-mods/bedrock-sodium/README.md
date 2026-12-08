@@ -1,71 +1,64 @@
-# Sodium+ (ARM64 LeviPack)
+# Sodium+ 1.2.0 (ARM64 LeviPack)
 
-A native Android/LeviLauncher performance mod with automatic device profiling and editable manual settings.
+Native Bedrock/LeviLauncher performance mod with device-aware maximum-FPS profiles and editable manual settings.
 
-Sodium+ is a Sodium-inspired Bedrock optimization layer, not a byte-for-byte port of Java Edition Sodium. Java Sodium relies on Java/Fabric and Minecraft Java renderer internals; this project uses LeviLauncher's native C++ preloader and stable EGL/OpenGL ES entry points instead.
+This is inspired by the goals of Java Edition Sodium, not a byte-for-byte Java renderer port. It uses LeviLauncher's native preloader and EGL/OpenGL ES hooks.
 
-## Automatic device optimization
+## Device-aware optimization
 
-When enabled, Sodium+ scans Android system properties for the phone manufacturer/model and SoC, reads total RAM and online CPU core count, then selects a conservative, balanced or high-performance profile.
+Sodium+ scans Android manufacturer/model, SoC/board, total RAM and online CPU cores.
 
-- **Conservative / unknown:** keeps experimental GL caching off and preserves normal VSync pacing.
-- **Balanced:** enables the redundant GL program-bind cache only when every required hook has installed successfully.
-- **High performance:** applies the balanced profile and disables VSync to prioritize uncapped FPS. This can increase battery use and heat.
+- Maximum FPS tier: at least 5 GiB reported RAM and 8 online cores. Enables uncapped presentation (VSync off) and each GL state cache whose full hook set is ready.
+- Balanced tier: at least 4 GiB RAM and 6 online cores. Enables supported GL state caches but keeps normal VSync pacing.
+- Conservative / unknown: keeps experimental state caches off and preserves normal VSync pacing.
 
-Manual settings are always available. Changing VSync or GL program caching marks that setting as a manual override; automatic scans leave it alone until **Reset manual overrides** is pressed. The FPS HUD can also be edited independently.
+The thresholds account for Android reporting somewhat less usable memory than the advertised RAM. Your Redmi Note 14 4G 6 GB / 8-core model should fall into Maximum FPS if its system reports the expected RAM and cores; check the detected profile shown in Mod Menu.
 
-The package matches Bedrock version strings beginning with 1.26.66 (including full build strings such as 1.26.66.0). It intentionally does not match later patch releases. The profile is based on reported hardware capability, not a per-device benchmark. It cannot safely change Bedrock's internal render distance, chunk renderer, entity culling, thermal limits or Android CPU governor.
+## Render-call caches
 
-## Included
+- Redundant glUseProgram calls can be skipped while context, link and program deletion hooks remain active.
+- Redundant glActiveTexture and glBindTexture calls can be skipped per active texture unit and supported texture target.
+- Texture binding caches are invalidated on context changes and texture deletion. Both caches stay off if their complete hook sets do not install.
+- Manual settings can override either cache independently. Disable the texture cache first if textures flicker, appear stale or render incorrectly.
 
-- Android device scan: manufacturer, model, SoC/board, total RAM and CPU core count.
-- Automatic performance profile with per-setting manual overrides.
-- FPS and frame-time overlay using the game's EGL presentation calls.
-- Optional VSync disable, off for conservative and balanced profiles.
-- Experimental redundant glUseProgram cache, enabled automatically only for balanced/high profiles when all context/program invalidation hooks install successfully; can be manually overridden.
-- Custom Sodium+ logo with the plus mark in the upper-right.
+These caches are experimental optimizations of redundant state-setting calls, not a replacement for Bedrock's renderer. A GL call being skipped does not guarantee an FPS gain on every world or driver.
 
-## Safety and limitations
+## Manual settings
 
-- No fixed game-memory offsets or speculative actor culling.
-- No patches to server packets, player movement, controls or world data.
-- No blanket block/entity render suppression.
-- No guaranteed FPS improvement. The GL call cache is experimental and should be benchmarked on the target device before keeping it enabled.
-- VSync disable can increase power use, heat and frame-time variance.
+- FPS / frame-time HUD (turn it off after testing to remove its sampling/overlay work).
+- Disable VSync.
+- Skip redundant GL program binds.
+- Skip redundant GL texture binds.
+- Automatic optimization and a reset button to clear manual overrides.
 
-## Target
+Manual values take priority over subsequent scans until Reset manual overrides is pressed.
 
-- Minecraft Bedrock: 1.26.66
+## UI responsiveness
+
+Instant UI overrides Bedrock's standard UI transition timing variables and loading-bar animation timing to zero. This removes supported visual animation delays only. It does not shorten world loading, server response time, resource downloads or game initialization.
+
+## Limits
+
+Sodium+ does not overclock CPU/GPU, change Android's governor, bypass thermal limits, modify Minecraft's internal chunk renderer, add entity culling, or change render distance. VSync-off mode may increase heat, battery drain and tearing. Stop using experimental GL caches if visual glitches or crashes appear.
+
+No fixed memory offsets, server packet hooks, movement edits or gameplay automation are used.
+
+## Target and build
+
+- Minecraft Bedrock: 1.26.66 (manifest matches version strings beginning with 1.26.66)
 - Android ABI: arm64-v8a
 - LeviLauncher Android native preloader
-- Android API 28 build target
 - Android NDK 28.2.13676358 (r28c)
 
-## Build
+GitHub Actions builds sodium-plus-1.2.0-arm64-v8a.levipack.
 
-The GitHub Actions workflow at .github/workflows/build-bedrock-sodium.yml builds an ARM64 LeviPack and uploads it as an artifact.
+## Install and test
 
-For a local build with the Android NDK, CMake 3.22+ and Ninja:
+1. Remove older Sodium+ versions from LeviLauncher.
+2. Import sodium-plus-1.2.0-arm64-v8a.levipack.
+3. Enable Sodium+ and check the detected tier in its Automatic optimization category.
+4. Test identical world and render settings before/after; compare average FPS and frame-time, not only peak FPS.
+5. If texture issues appear, disable Skip redundant GL texture binds; if program/shader issues appear, disable Skip redundant GL program binds.
+6. Turn off the FPS HUD after testing to shave off its small overlay/sampling work.
 
-```bash
-git clone https://github.com/LiteLDev/preloader-android.git third_party/preloader
-cmake -S . -B build-arm64 -G Ninja \
-  -DCMAKE_TOOLCHAIN_FILE="$ANDROID_NDK_HOME/build/cmake/android.toolchain.cmake" \
-  -DANDROID_ABI=arm64-v8a \
-  -DANDROID_PLATFORM=android-28 \
-  -DPRELOADER_ANDROID_ROOT="$PWD/third_party/preloader"
-cmake --build build-arm64 --target levi_package --parallel
-```
-
-The output is build-arm64/sodium-plus-1.1.1-arm64-v8a.levipack.
-
-## Install
-
-1. Import sodium-plus-1.1.1-arm64-v8a.levipack in LeviLauncher.
-2. Enable the Sodium+ module in LeviLauncher's Mod Menu.
-3. Keep the FPS/frame-time HUD enabled for the first benchmark.
-4. Check the detected model, SoC, RAM and CPU profile under Automatic optimization.
-5. Test the auto profile in the same world/server; if rendering glitches appear, disable the GL program-bind cache.
-6. Import and activate InstantUI-Bedrock-1.26.66.mcpack as a Global Resource if you also want the Instant UI transition changes.
-
-The overlay measures presented frames; it does not prove that the mod itself increased FPS. In-game verification is still required on the target phone.
+Real-device behavior still needs to be tested on your phone.

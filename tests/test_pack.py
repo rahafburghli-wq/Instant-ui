@@ -19,7 +19,7 @@ class InstantUIPackTests(unittest.TestCase):
             self.assertEqual(set(archive.namelist()), set(REQUIRED))
             self.assertIsNone(archive.testzip())
 
-    def test_every_transition_is_zero(self):
+    def test_every_transition_and_loading_animation_is_zero(self):
         import json
         variables = json.loads((ROOT / "ui" / "_global_variables.json").read_text(encoding="utf-8"))
         self.assertEqual(set(variables), EXPECTED_VARIABLES)

@@ -4,6 +4,7 @@
 #include <EGL/egl.h>
 #include <GLES3/gl3.h>
 
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <chrono>
@@ -28,6 +29,9 @@ using EglDestroyContextFn = EGLBoolean (*)(EGLDisplay, EGLContext);
 using GlUseProgramFn = void (*)(GLuint);
 using GlDeleteProgramFn = void (*)(GLuint);
 using GlLinkProgramFn = void (*)(GLuint);
+using GlActiveTextureFn = void (*)(GLenum);
+using GlBindTextureFn = void (*)(GLenum, GLuint);
+using GlDeleteTexturesFn = void (*)(GLsizei, const GLuint *);
 
 constexpr std::string_view ModuleId = "bedrock_sodium.main";
 
@@ -37,13 +41,17 @@ std::atomic<bool> gShowFps{true};
 std::atomic<bool> gDisableVsync{false};
 std::atomic<bool> gProgramBindCache{false};
 std::atomic<bool> gProgramBindCacheReady{false};
+std::atomic<bool> gTextureBindCache{false};
+std::atomic<bool> gTextureBindCacheReady{false};
 std::atomic<bool> gAutoOptimize{true};
 std::atomic<bool> gManualVsyncOverride{false};
 std::atomic<bool> gManualCacheOverride{false};
+std::atomic<bool> gManualTextureCacheOverride{false};
 std::mutex gDeviceProfileMutex;
 optimizer::DeviceProfile gDeviceProfile;
 std::atomic<std::uint64_t> gContextEpoch{1};
 std::atomic<std::uint64_t> gSkippedProgramBinds{0};
+std::atomic<std::uint64_t> gSkippedTextureCalls{0};
 std::atomic<float> gFps{0.0f};
 std::atomic<float> gFrameMilliseconds{0.0f};
 
@@ -54,6 +62,9 @@ void *gOriginalDestroyContext{};
 void *gOriginalUseProgram{};
 void *gOriginalDeleteProgram{};
 void *gOriginalLinkProgram{};
+void *gOriginalActiveTexture{};
+void *gOriginalBindTexture{};
+void *gOriginalDeleteTextures{};
 
 struct ProgramCache {
     EGLContext context{EGL_NO_CONTEXT};
@@ -63,6 +74,21 @@ struct ProgramCache {
 };
 
 thread_local ProgramCache tProgramCache;
+
+constexpr std::size_t kTextureUnitCacheSize = 64;
+constexpr std::size_t kTextureTargetCacheCount = 4;
+struct TextureCache {
+    EGLContext context{EGL_NO_CONTEXT};
+    std::uint64_t epoch{};
+    std::array<std::array<GLuint, kTextureTargetCacheCount>, kTextureUnitCacheSize> bindings{};
+    std::array<std::array<bool, kTextureTargetCacheCount>, kTextureUnitCacheSize> valid{};
+    unsigned int activeUnit{};
+    int maxUnits{};
+    bool contextValid{};
+    bool activeUnitValid{};
+};
+thread_local TextureCache tTextureCache;
+
 thread_local EGLContext tCurrentEglContext{EGL_NO_CONTEXT};
 thread_local EGLDisplay tCurrentDisplay{EGL_NO_DISPLAY};
 thread_local EGLSurface tCurrentDrawSurface{EGL_NO_SURFACE};
@@ -172,6 +198,97 @@ EGLBoolean destroyContextDetour(EGLDisplay display, EGLContext context) {
     return result;
 }
 
+int textureTargetIndex(GLenum target) {
+    switch (target) {
+        case GL_TEXTURE_2D: return 0;
+        case GL_TEXTURE_CUBE_MAP: return 1;
+        case GL_TEXTURE_3D: return 2;
+        case GL_TEXTURE_2D_ARRAY: return 3;
+        default: return -1;
+    }
+}
+bool textureCacheRequested() {
+    return gModuleEnabled.load(std::memory_order_relaxed) &&
+           gTextureBindCache.load(std::memory_order_relaxed) &&
+           gTextureBindCacheReady.load(std::memory_order_acquire);
+}
+void resetTextureCacheForCurrentContext() {
+    const EGLContext context = eglGetCurrentContext();
+    if (context == EGL_NO_CONTEXT) {
+        tTextureCache.contextValid = false;
+        tTextureCache.activeUnitValid = false;
+        return;
+    }
+    const std::uint64_t epoch = gContextEpoch.load(std::memory_order_acquire);
+    if (tTextureCache.contextValid && tTextureCache.context == context &&
+        tTextureCache.epoch == epoch) return;
+    for (auto &unit : tTextureCache.valid) unit.fill(false);
+    tTextureCache.context = context;
+    tTextureCache.epoch = epoch;
+    tTextureCache.contextValid = true;
+    tTextureCache.activeUnitValid = false;
+    tTextureCache.maxUnits = 0;
+    GLint maxUnits = 0;
+    glGetIntegerv(GL_MAX_COMBINED_TEXTURE_IMAGE_UNITS, &maxUnits);
+    if (maxUnits > 0) tTextureCache.maxUnits = std::min(maxUnits, static_cast<GLint>(kTextureUnitCacheSize));
+    GLint activeTexture = static_cast<GLint>(GL_TEXTURE0);
+    glGetIntegerv(GL_ACTIVE_TEXTURE, &activeTexture);
+    if (activeTexture >= static_cast<GLint>(GL_TEXTURE0) && tTextureCache.maxUnits > 0) {
+        const GLint unit = activeTexture - static_cast<GLint>(GL_TEXTURE0);
+        if (unit >= 0 && unit < tTextureCache.maxUnits) {
+            tTextureCache.activeUnit = static_cast<unsigned int>(unit);
+            tTextureCache.activeUnitValid = true;
+        }
+    }
+}
+void invalidateTextureCache() {
+    tTextureCache.contextValid = false;
+    tTextureCache.activeUnitValid = false;
+}
+void activeTextureDetour(GLenum texture) {
+    const auto original = functionFrom<GlActiveTextureFn>(gOriginalActiveTexture);
+    if (!original) return;
+    if (!textureCacheRequested()) { invalidateTextureCache(); original(texture); return; }
+    resetTextureCacheForCurrentContext();
+    if (!tTextureCache.contextValid || tTextureCache.maxUnits <= 0 || texture < GL_TEXTURE0) {
+        tTextureCache.activeUnitValid = false; original(texture); return;
+    }
+    const auto unit = static_cast<unsigned int>(texture - GL_TEXTURE0);
+    if (unit >= static_cast<unsigned int>(tTextureCache.maxUnits)) {
+        tTextureCache.activeUnitValid = false; original(texture); return;
+    }
+    if (tTextureCache.activeUnitValid && tTextureCache.activeUnit == unit) {
+        gSkippedTextureCalls.fetch_add(1, std::memory_order_relaxed); return;
+    }
+    original(texture);
+    tTextureCache.activeUnit = unit;
+    tTextureCache.activeUnitValid = true;
+}
+void bindTextureDetour(GLenum target, GLuint texture) {
+    const auto original = functionFrom<GlBindTextureFn>(gOriginalBindTexture);
+    if (!original) return;
+    if (!textureCacheRequested()) { invalidateTextureCache(); original(target, texture); return; }
+    const int targetIndex = textureTargetIndex(target);
+    if (targetIndex < 0) { original(target, texture); return; }
+    resetTextureCacheForCurrentContext();
+    if (!tTextureCache.contextValid || !tTextureCache.activeUnitValid ||
+        tTextureCache.activeUnit >= kTextureUnitCacheSize) { original(target, texture); return; }
+    const auto unit = static_cast<std::size_t>(tTextureCache.activeUnit);
+    const auto targetSlot = static_cast<std::size_t>(targetIndex);
+    if (tTextureCache.valid[unit][targetSlot] && tTextureCache.bindings[unit][targetSlot] == texture) {
+        gSkippedTextureCalls.fetch_add(1, std::memory_order_relaxed); return;
+    }
+    original(target, texture);
+    tTextureCache.bindings[unit][targetSlot] = texture;
+    tTextureCache.valid[unit][targetSlot] = true;
+}
+void deleteTexturesDetour(GLsizei count, const GLuint *textures) {
+    const auto original = functionFrom<GlDeleteTexturesFn>(gOriginalDeleteTextures);
+    if (original) original(count, textures);
+    gContextEpoch.fetch_add(1, std::memory_order_acq_rel);
+    invalidateTextureCache();
+}
+
 void useProgramDetour(GLuint program) {
     const auto original = functionFrom<GlUseProgramFn>(gOriginalUseProgram);
     if (!original) return;
@@ -239,19 +356,18 @@ void applyAutomaticProfile() {
     }
 
     if (gAutoOptimize.load(std::memory_order_relaxed)) {
-        const bool balancedOrBetter =
+        const bool performanceCapable =
             profile.tier == optimizer::Tier::Balanced ||
             profile.tier == optimizer::Tier::High;
-        const bool highPerformance = profile.tier == optimizer::Tier::High;
+        const bool maximumFps = profile.tier == optimizer::Tier::High;
         if (!gManualCacheOverride.load(std::memory_order_relaxed)) {
-            const bool useCache = balancedOrBetter &&
-                gProgramBindCacheReady.load(std::memory_order_acquire);
-            gProgramBindCache.store(useCache, std::memory_order_relaxed);
+            gProgramBindCache.store(performanceCapable && gProgramBindCacheReady.load(std::memory_order_acquire), std::memory_order_relaxed);
+        }
+        if (!gManualTextureCacheOverride.load(std::memory_order_relaxed)) {
+            gTextureBindCache.store(performanceCapable && gTextureBindCacheReady.load(std::memory_order_acquire), std::memory_order_relaxed);
         }
         if (!gManualVsyncOverride.load(std::memory_order_relaxed)) {
-            // Keep normal frame pacing on conservative/balanced devices.
-            // Only high-capability devices receive the uncapped-FPS profile.
-            gDisableVsync.store(highPerformance, std::memory_order_relaxed);
+            gDisableVsync.store(maximumFps, std::memory_order_relaxed);
         }
     }
 
@@ -268,9 +384,11 @@ void onConfigChanged(std::string_view, std::string_view key,
         gDisableVsync.store(enabled, std::memory_order_relaxed);
     } else if (key == "program_bind_cache") {
         gManualCacheOverride.store(true, std::memory_order_relaxed);
-        gProgramBindCache.store(
-            enabled && gProgramBindCacheReady.load(std::memory_order_acquire),
-            std::memory_order_relaxed);
+        gProgramBindCache.store(enabled && gProgramBindCacheReady.load(std::memory_order_acquire), std::memory_order_relaxed);
+    } else if (key == "texture_bind_cache") {
+        gManualTextureCacheOverride.store(true, std::memory_order_relaxed);
+        gTextureBindCache.store(enabled && gTextureBindCacheReady.load(std::memory_order_acquire), std::memory_order_relaxed);
+        invalidateTextureCache();
     } else if (key == "auto_optimize") {
         gAutoOptimize.store(enabled, std::memory_order_relaxed);
         if (enabled) applyAutomaticProfile();
@@ -282,11 +400,14 @@ void onConfigChanged(std::string_view, std::string_view key,
     } else if (key == "reset_manual_overrides") {
         gManualVsyncOverride.store(false, std::memory_order_relaxed);
         gManualCacheOverride.store(false, std::memory_order_relaxed);
+        gManualTextureCacheOverride.store(false, std::memory_order_relaxed);
         if (gAutoOptimize.load(std::memory_order_relaxed)) {
             applyAutomaticProfile();
         } else {
             gDisableVsync.store(false, std::memory_order_relaxed);
             gProgramBindCache.store(false, std::memory_order_relaxed);
+            gTextureBindCache.store(false, std::memory_order_relaxed);
+            invalidateTextureCache();
             refreshSettingsSchema();
         }
         return;
@@ -360,8 +481,10 @@ void refreshSettingsSchema() {
     const std::string overrideStatus =
         std::string("VSync: ") +
         (gManualVsyncOverride.load(std::memory_order_relaxed) ? "Manual" : "Automatic") +
-        " | GL program cache: " +
-        (gManualCacheOverride.load(std::memory_order_relaxed) ? "Manual" : "Automatic");
+        " | Program cache: " +
+        (gManualCacheOverride.load(std::memory_order_relaxed) ? "Manual" : "Automatic") +
+        " | Texture cache: " +
+        (gManualTextureCacheOverride.load(std::memory_order_relaxed) ? "Manual" : "Automatic");
     addInfoNode(schema, "override_status", "automatic", "Control status",
                 overrideStatus);
 
@@ -394,15 +517,27 @@ void refreshSettingsSchema() {
     cacheNode.key = "program_bind_cache";
     cacheNode.category = "manual";
     cacheNode.title = "Skip redundant GL program binds";
-    cacheNode.description = "Experimental. Requires every EGL/context/program hook to install; turn it off if rendering glitches occur.";
+    cacheNode.description = "Experimental. Skips duplicate glUseProgram calls when context and program invalidation hooks are ready.";
     cacheNode.type = pl::modmenu::ConfigControlTypeV2::Toggle;
     cacheNode.defaultValue = "false";
     cacheNode.currentValue = gProgramBindCache.load(std::memory_order_relaxed) ? "true" : "false";
     cacheNode.hasCurrentValue = true;
     schema.node(std::move(cacheNode));
 
+    pl::modmenu::ConfigNodeV2 textureNode;
+    textureNode.id = "texture_bind_cache";
+    textureNode.key = "texture_bind_cache";
+    textureNode.category = "manual";
+    textureNode.title = "Skip redundant GL texture binds";
+    textureNode.description = "Experimental. Skips duplicate active-texture and texture-binding calls; disable this first if you see texture glitches.";
+    textureNode.type = pl::modmenu::ConfigControlTypeV2::Toggle;
+    textureNode.defaultValue = "false";
+    textureNode.currentValue = gTextureBindCache.load(std::memory_order_relaxed) ? "true" : "false";
+    textureNode.hasCurrentValue = true;
+    schema.node(std::move(textureNode));
+
     addInfoNode(schema, "profile_policy", "automatic", "How the profile works",
-                "Conservative devices keep experimental caching off. Balanced/High devices use it only when every required hook is ready. High devices also disable VSync for uncapped FPS. Manual controls above always take priority.");
+                "Balanced and Maximum FPS profiles enable only caches whose complete hook sets installed. Maximum FPS also disables VSync; this can raise heat and battery use. Manual controls above always take priority.");
 
     pl::modmenu::setConfigSchemaJson(ModuleId, schema.toJson());
 }
@@ -418,7 +553,7 @@ BedrockSodiumMod::BedrockSodiumMod()
     : mSelf(*ll::mod::NativeMod::current()) {}
 
 bool BedrockSodiumMod::load() {
-    mSelf.getLogger().info("Sodium+ 1.1.0 loaded for arm64-v8a / Minecraft 1.26.66");
+    mSelf.getLogger().info("Sodium+ 1.2.0 loaded for arm64-v8a / Minecraft 1.26.66");
     return true;
 }
 
@@ -458,6 +593,9 @@ bool BedrockSodiumMod::disable() {
     detail::gModuleEnabled.store(false, std::memory_order_relaxed);
     detail::gProgramBindCache.store(false, std::memory_order_relaxed);
     detail::gProgramBindCacheReady.store(false, std::memory_order_relaxed);
+    detail::gTextureBindCache.store(false, std::memory_order_relaxed);
+    detail::gTextureBindCacheReady.store(false, std::memory_order_relaxed);
+    detail::invalidateTextureCache();
     detail::gMod.store(nullptr, std::memory_order_release);
 
     removeHooks();
@@ -543,16 +681,33 @@ bool BedrockSodiumMod::installHooks() {
             linkProgram, reinterpret_cast<void *>(&detail::linkProgramDetour),
             &detail::gOriginalLinkProgram);
     }
-
-    const bool cacheHooksReady = mMakeCurrentHook.installed() &&
-        mDestroyContextHook.installed() && mUseProgramHook.installed() &&
-        mDeleteProgramHook.installed() && mLinkProgramHook.installed();
-    detail::gProgramBindCacheReady.store(cacheHooksReady, std::memory_order_release);
-
-    if (!cacheHooksReady) {
-        mSelf.getLogger().warn(
-            "Program-bind cache disabled: all context and program invalidation hooks are required");
+    void *activeTexture = detail::findSymbol(mGlesLibrary, mGlesFallbackLibrary, "glActiveTexture");
+    if (activeTexture) {
+        mActiveTextureHook = pl::memory::HookHandle(
+            activeTexture, reinterpret_cast<void *>(&detail::activeTextureDetour),
+            &detail::gOriginalActiveTexture);
     }
+    void *bindTexture = detail::findSymbol(mGlesLibrary, mGlesFallbackLibrary, "glBindTexture");
+    if (bindTexture) {
+        mBindTextureHook = pl::memory::HookHandle(
+            bindTexture, reinterpret_cast<void *>(&detail::bindTextureDetour),
+            &detail::gOriginalBindTexture);
+    }
+    void *deleteTextures = detail::findSymbol(mGlesLibrary, mGlesFallbackLibrary, "glDeleteTextures");
+    if (deleteTextures) {
+        mDeleteTexturesHook = pl::memory::HookHandle(
+            deleteTextures, reinterpret_cast<void *>(&detail::deleteTexturesDetour),
+            &detail::gOriginalDeleteTextures);
+    }
+    const bool contextHooksReady = mMakeCurrentHook.installed() && mDestroyContextHook.installed();
+    const bool programCacheHooksReady = contextHooksReady && mUseProgramHook.installed() &&
+        mDeleteProgramHook.installed() && mLinkProgramHook.installed();
+    const bool textureCacheHooksReady = contextHooksReady && mActiveTextureHook.installed() &&
+        mBindTextureHook.installed() && mDeleteTexturesHook.installed();
+    detail::gProgramBindCacheReady.store(programCacheHooksReady, std::memory_order_release);
+    detail::gTextureBindCacheReady.store(textureCacheHooksReady, std::memory_order_release);
+    if (!programCacheHooksReady) mSelf.getLogger().warn("Program-bind cache unavailable: required hooks did not all install");
+    if (!textureCacheHooksReady) mSelf.getLogger().warn("Texture-bind cache unavailable: required hooks did not all install");
     return mSwapBuffersHook.installed();
 }
 
@@ -564,6 +719,9 @@ void BedrockSodiumMod::removeHooks() {
     mUseProgramHook.reset();
     mDeleteProgramHook.reset();
     mLinkProgramHook.reset();
+    mActiveTextureHook.reset();
+    mBindTextureHook.reset();
+    mDeleteTexturesHook.reset();
 
     detail::gOriginalSwapBuffers = nullptr;
     detail::gOriginalSwapInterval = nullptr;
@@ -572,7 +730,12 @@ void BedrockSodiumMod::removeHooks() {
     detail::gOriginalUseProgram = nullptr;
     detail::gOriginalDeleteProgram = nullptr;
     detail::gOriginalLinkProgram = nullptr;
+    detail::gOriginalActiveTexture = nullptr;
+    detail::gOriginalBindTexture = nullptr;
+    detail::gOriginalDeleteTextures = nullptr;
     detail::gProgramBindCacheReady.store(false, std::memory_order_release);
+    detail::gTextureBindCacheReady.store(false, std::memory_order_release);
+    detail::invalidateTextureCache();
 }
 
 void BedrockSodiumMod::closeGraphicsLibraries() {
@@ -591,6 +754,9 @@ void BedrockSodiumMod::closeGraphicsLibraries() {
 }
 
 void BedrockSodiumMod::onPresent() {
+    if (!mModuleRegistered.load(std::memory_order_acquire) ||
+        !detail::gModuleEnabled.load(std::memory_order_relaxed) ||
+        !detail::gShowFps.load(std::memory_order_relaxed)) return;
     using Clock = std::chrono::steady_clock;
     const auto now = Clock::now();
     static thread_local auto sampleStart = now;
@@ -612,12 +778,6 @@ void BedrockSodiumMod::onPresent() {
         frameCount = 0;
     }
 
-    if (!mModuleRegistered.load(std::memory_order_acquire) ||
-        !detail::gModuleEnabled.load(std::memory_order_relaxed) ||
-        !detail::gShowFps.load(std::memory_order_relaxed)) {
-        return;
-    }
-
     if (lastOverlay.time_since_epoch().count() != 0 &&
         now - lastOverlay < std::chrono::milliseconds(250)) {
         return;
@@ -629,22 +789,21 @@ void BedrockSodiumMod::onPresent() {
 void BedrockSodiumMod::refreshOverlay() {
     const float fps = detail::gFps.load(std::memory_order_relaxed);
     const float frameMs = detail::gFrameMilliseconds.load(std::memory_order_relaxed);
-    const std::uint64_t skipped = detail::gSkippedProgramBinds.load(std::memory_order_relaxed);
-    const bool cacheReady = detail::gProgramBindCacheReady.load(std::memory_order_relaxed);
-    const bool cacheEnabled = detail::gProgramBindCache.load(std::memory_order_relaxed);
-
-    const char *cacheStatus = cacheEnabled
-        ? (cacheReady ? "cache:on" : "cache:unavailable")
-        : "cache:off";
-
-    char overlayText[160]{};
+    const std::uint64_t programSkips = detail::gSkippedProgramBinds.load(std::memory_order_relaxed);
+    const std::uint64_t textureSkips = detail::gSkippedTextureCalls.load(std::memory_order_relaxed);
+    const bool programCacheEnabled = detail::gProgramBindCache.load(std::memory_order_relaxed) &&
+        detail::gProgramBindCacheReady.load(std::memory_order_relaxed);
+    const bool textureCacheEnabled = detail::gTextureBindCache.load(std::memory_order_relaxed) &&
+        detail::gTextureBindCacheReady.load(std::memory_order_relaxed);
+    char overlayText[192]{};
     if (fps > 0.0f) {
         std::snprintf(overlayText, sizeof(overlayText),
-                      "Sodium+ | %.0f FPS | %.2f ms | GL skips: %llu | %s",
-                      fps, frameMs, static_cast<unsigned long long>(skipped), cacheStatus);
+                      "Sodium+ | %.0f FPS | %.2f ms | GL skips P/T: %llu/%llu | %s",
+                      fps, frameMs, static_cast<unsigned long long>(programSkips),
+                      static_cast<unsigned long long>(textureSkips),
+                      (programCacheEnabled || textureCacheEnabled) ? "cache:on" : "cache:off");
     } else {
-        std::snprintf(overlayText, sizeof(overlayText),
-                      "Sodium+ | measuring FPS...");
+        std::snprintf(overlayText, sizeof(overlayText), "Sodium+ | measuring FPS...");
     }
 
     const std::array<pl::modmenu::DrawCommand, 1> commands{{
