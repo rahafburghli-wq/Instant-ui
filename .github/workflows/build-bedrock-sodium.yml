@@ -93,7 +93,7 @@ jobs:
               import re
               patterns = manifest["minecraft_versions"]
               assert patterns == ["1.26.66*"], patterns
-              matcher = re.compile("^" + re.escape(patterns[0]).replace(r"\\*", ".*") + "$")
+              matcher = re.compile("^" + re.escape(patterns[0]).replace(r"\*", ".*") + "$")
               assert matcher.fullmatch("1.26.66")
               assert matcher.fullmatch("1.26.66.0")
               assert matcher.fullmatch("1.26.66.0-XIAOMI")
