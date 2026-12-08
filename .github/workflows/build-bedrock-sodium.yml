@@ -90,6 +90,35 @@ jobs:
               assert manifest["name"] == "Sodium+"
               assert manifest["icon"] == "icon.png"
               assert manifest["entry"] == "libbedrock_sodium.so"
+
+              # Validate the bundled icon as a real decodable PNG, not just a ZIP entry.
+              import struct, zlib
+              png = archive.read("bedrock_sodium/icon.png")
+              assert png[:8] == b"\\x89PNG\\r\\n\\x1a\\n"
+              offset = 8
+              idat = bytearray()
+              ihdr = None
+              saw_iend = False
+              while offset < len(png):
+                  length = struct.unpack(">I", png[offset:offset + 4])[0]
+                  chunk_type = png[offset + 4:offset + 8]
+                  chunk_data = png[offset + 8:offset + 8 + length]
+                  crc = struct.unpack(">I", png[offset + 8 + length:offset + 12 + length])[0]
+                  assert zlib.crc32(chunk_type + chunk_data) & 0xFFFFFFFF == crc
+                  if chunk_type == b"IHDR":
+                      ihdr = struct.unpack(">IIBBBBB", chunk_data)
+                  elif chunk_type == b"IDAT":
+                      idat.extend(chunk_data)
+                  elif chunk_type == b"IEND":
+                      saw_iend = True
+                      offset += 12 + length
+                      break
+                  offset += 12 + length
+              assert saw_iend and ihdr is not None
+              width, height, bit_depth, color_type, compression, filtering, interlace = ihdr
+              assert width == height and 64 <= width <= 512
+              assert zlib.decompress(bytes(idat)), "Icon PNG has no decodable image data"
+
               import re
               patterns = manifest["minecraft_versions"]
               assert patterns == ["1.26.66*"], patterns
