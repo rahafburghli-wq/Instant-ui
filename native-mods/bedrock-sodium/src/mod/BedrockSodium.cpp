@@ -976,7 +976,7 @@ BedrockSodiumMod::BedrockSodiumMod()
     : mSelf(*ll::mod::NativeMod::current()) {}
 
 bool BedrockSodiumMod::load() {
-    mSelf.getLogger().info("Sodium+ 1.3.2 loaded for arm64-v8a / Minecraft 1.26.66");
+    mSelf.getLogger().info("Sodium+ 1.3.3 loaded for arm64-v8a / Minecraft 1.26.66");
     return true;
 }
 
@@ -1009,7 +1009,7 @@ bool BedrockSodiumMod::enable() {
 
     mSelf.getLogger().info("Sodium+ enabled; EGL present hook: {}",
                            hooksReady ? "ready" : "unavailable");
-    refreshSettingsSchema();
+    detail::refreshSettingsSchema();
     return true;
 }
 
