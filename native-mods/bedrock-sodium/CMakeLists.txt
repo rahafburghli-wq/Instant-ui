@@ -17,7 +17,7 @@ endif()
 set(MOD_ID "bedrock_sodium")
 set(MOD_NAME "Sodium+")
 set(MOD_AUTHOR "Instant UI Project")
-set(MOD_VERSION "1.3.1")
+set(MOD_VERSION "1.3.2")
 set(MOD_MINECRAFT_VERSIONS [=[["1.26.66*"]]=])
 
 set(PRELOADER_ANDROID_ROOT

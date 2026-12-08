@@ -8,6 +8,9 @@
 #include <array>
 #include <atomic>
 #include <chrono>
+#include <charconv>
+#include <cstddef>
+#include <cstring>
 #include <cstdint>
 #include <cstdio>
 #include <dlfcn.h>
@@ -39,6 +42,17 @@ using GlDeleteVertexArraysFn = void (*)(GLsizei, const GLuint *);
 using GlBindFramebufferFn = void (*)(GLenum, GLuint);
 using GlDeleteFramebuffersFn = void (*)(GLsizei, const GLuint *);
 
+struct GameVec3 { float x; float y; float z; };
+struct GameVec2 { float x; float y; };
+struct GameBlockPos { std::int32_t x; std::int32_t y; std::int32_t z; };
+static_assert(sizeof(GameVec3) == 12);
+static_assert(sizeof(GameVec2) == 8);
+static_assert(sizeof(GameBlockPos) == 12);
+
+using ActorRenderFn = void (*)(void *, void *, void *, const GameVec3 *,
+                               const GameVec3 *, const GameVec2 *, bool);
+using BlockEntityWithinDistanceFn = bool (*)(const void *, const GameVec3 *);
+
 constexpr std::string_view ModuleId = "bedrock_sodium.main";
 
 std::atomic<BedrockSodiumMod *> gMod{nullptr};
@@ -55,6 +69,12 @@ std::atomic<bool> gVertexArrayBindCache{false};
 std::atomic<bool> gVertexArrayBindCacheReady{false};
 std::atomic<bool> gFramebufferBindCache{false};
 std::atomic<bool> gFramebufferBindCacheReady{false};
+std::atomic<int> gEntityRenderDistanceChunks{8};
+std::atomic<int> gBlockEntityRenderDistanceChunks{8};
+std::atomic<bool> gEntityRenderDistanceHookReady{false};
+std::atomic<bool> gBlockEntityRenderDistanceHookReady{false};
+std::atomic<std::uint64_t> gSkippedEntityRenders{0};
+std::atomic<std::uint64_t> gSkippedBlockEntityRenders{0};
 std::atomic<bool> gAutoOptimize{true};
 std::atomic<bool> gManualVsyncOverride{false};
 std::atomic<bool> gManualCacheOverride{false};
@@ -89,6 +109,9 @@ void *gOriginalBindVertexArray{};
 void *gOriginalDeleteVertexArrays{};
 void *gOriginalBindFramebuffer{};
 void *gOriginalDeleteFramebuffers{};
+void *gOriginalActorRender{};
+void *gOriginalVanillaBlockEntityWithinDistance{};
+void *gOriginalBeaconBlockEntityWithinDistance{};
 
 struct ProgramCache {
     EGLContext context{EGL_NO_CONTEXT};
@@ -144,6 +167,13 @@ bool parseBool(std::string_view value) {
            value == "enabled";
 }
 
+int parseChunkDistance(std::string_view value, int fallback) {
+    int parsed = fallback;
+    const auto result = std::from_chars(value.data(), value.data() + value.size(), parsed);
+    if (result.ec != std::errc{} || result.ptr != value.data() + value.size()) return fallback;
+    return std::clamp(parsed, 1, 92);
+}
+
 template <typename Function>
 Function functionFrom(void *address) {
     return reinterpret_cast<Function>(address);
@@ -154,6 +184,78 @@ void *findSymbol(void *primary, void *fallback, const char *name) {
     if (!symbol && primary) symbol = dlsym(primary, name);
     if (!symbol && fallback) symbol = dlsym(fallback, name);
     return symbol;
+}
+
+
+float squaredDistance(const GameVec3 &a, const GameVec3 &b) {
+    const float dx = a.x - b.x;
+    const float dy = a.y - b.y;
+    const float dz = a.z - b.z;
+    return dx * dx + dy * dy + dz * dz;
+}
+
+bool withinBlockEntityDistance(const void *blockActor, const GameVec3 &cameraPosition) {
+    if (!blockActor) return true;
+    // BlockActor's first data member is BlockPos, immediately after its vptr.
+    GameBlockPos position{};
+    const auto *bytes = static_cast<const std::byte *>(blockActor);
+    std::memcpy(&position, bytes + sizeof(void *), sizeof(position));
+    const float dx = cameraPosition.x - (static_cast<float>(position.x) + 0.5f);
+    const float dy = cameraPosition.y - (static_cast<float>(position.y) + 0.5f);
+    const float dz = cameraPosition.z - (static_cast<float>(position.z) + 0.5f);
+    const float maxBlocks = static_cast<float>(
+        std::clamp(gBlockEntityRenderDistanceChunks.load(std::memory_order_relaxed), 1, 92) * 16);
+    return dx * dx + dy * dy + dz * dz <= maxBlocks * maxBlocks;
+}
+
+void actorRenderDistanceDetour(void *dispatcher, void *context, void *actor,
+                               const GameVec3 *cameraTargetPosition,
+                               const GameVec3 *renderPosition,
+                               const GameVec2 *rotation, bool ignoreLighting) {
+    const auto original = functionFrom<ActorRenderFn>(gOriginalActorRender);
+    if (!original) return;
+    if (gModuleEnabled.load(std::memory_order_relaxed) &&
+        gEntityRenderDistanceHookReady.load(std::memory_order_acquire) &&
+        cameraTargetPosition && renderPosition) {
+        const float maxBlocks = static_cast<float>(
+            std::clamp(gEntityRenderDistanceChunks.load(std::memory_order_relaxed), 1, 92) * 16);
+        if (squaredDistance(*cameraTargetPosition, *renderPosition) > maxBlocks * maxBlocks) {
+            gSkippedEntityRenders.fetch_add(1, std::memory_order_relaxed);
+            return;
+        }
+    }
+    original(dispatcher, context, actor, cameraTargetPosition, renderPosition,
+             rotation, ignoreLighting);
+}
+
+bool vanillaBlockEntityDistanceDetour(const void *blockActor,
+                                      const GameVec3 *cameraPosition) {
+    const auto original = functionFrom<BlockEntityWithinDistanceFn>(
+        gOriginalVanillaBlockEntityWithinDistance);
+    if (!original) return false;
+    if (gModuleEnabled.load(std::memory_order_relaxed) &&
+        gBlockEntityRenderDistanceHookReady.load(std::memory_order_acquire) &&
+        cameraPosition) {
+        const bool visible = withinBlockEntityDistance(blockActor, *cameraPosition);
+        if (!visible) gSkippedBlockEntityRenders.fetch_add(1, std::memory_order_relaxed);
+        return visible;
+    }
+    return original(blockActor, cameraPosition);
+}
+
+bool beaconBlockEntityDistanceDetour(const void *blockActor,
+                                     const GameVec3 *cameraPosition) {
+    const auto original = functionFrom<BlockEntityWithinDistanceFn>(
+        gOriginalBeaconBlockEntityWithinDistance);
+    if (!original) return false;
+    if (gModuleEnabled.load(std::memory_order_relaxed) &&
+        gBlockEntityRenderDistanceHookReady.load(std::memory_order_acquire) &&
+        cameraPosition) {
+        const bool visible = withinBlockEntityDistance(blockActor, *cameraPosition);
+        if (!visible) gSkippedBlockEntityRenders.fetch_add(1, std::memory_order_relaxed);
+        return visible;
+    }
+    return original(blockActor, cameraPosition);
 }
 
 EGLBoolean swapBuffersDetour(EGLDisplay display, EGLSurface surface) {
@@ -614,6 +716,10 @@ void onConfigChanged(std::string_view, std::string_view key,
         gManualFramebufferCacheOverride.store(true, std::memory_order_relaxed);
         gFramebufferBindCache.store(enabled && gFramebufferBindCacheReady.load(std::memory_order_acquire), std::memory_order_relaxed);
         invalidateGlStateCaches();
+    } else if (key == "entity_render_distance_chunks") {
+        gEntityRenderDistanceChunks.store(parseChunkDistance(value, 8), std::memory_order_relaxed);
+    } else if (key == "block_entity_render_distance_chunks") {
+        gBlockEntityRenderDistanceChunks.store(parseChunkDistance(value, 8), std::memory_order_relaxed);
     } else if (key == "auto_optimize") {
         gAutoOptimize.store(enabled, std::memory_order_relaxed);
         if (enabled) applyAutomaticProfile();
@@ -672,6 +778,8 @@ void refreshSettingsSchema() {
                     "Detects your Android device and selects a safe performance profile.")
           .category("manual", "Manual settings",
                     "Manual changes override the matching automatic setting until reset.")
+          .category("render_distance", "Render distance",
+                    "Set independent in-game render limits for entities and block entities.")
           .defaultCategory("automatic");
 
     pl::modmenu::ConfigNodeV2 autoNode;
@@ -748,6 +856,47 @@ void refreshSettingsSchema() {
     vsyncNode.currentValue = gDisableVsync.load(std::memory_order_relaxed) ? "true" : "false";
     vsyncNode.hasCurrentValue = true;
     schema.node(std::move(vsyncNode));
+
+
+    pl::modmenu::ConfigNodeV2 entityDistanceNode;
+    entityDistanceNode.id = "entity_render_distance_chunks";
+    entityDistanceNode.key = "entity_render_distance_chunks";
+    entityDistanceNode.category = "render_distance";
+    entityDistanceNode.title = "Entity render distance";
+    entityDistanceNode.description = "Maximum entity draw radius from the camera, in chunks. Range: 1 to 92.";
+    entityDistanceNode.type = pl::modmenu::ConfigControlTypeV2::SliderInt;
+    entityDistanceNode.defaultValue = "8";
+    entityDistanceNode.currentValue = std::to_string(gEntityRenderDistanceChunks.load(std::memory_order_relaxed));
+    entityDistanceNode.hasCurrentValue = true;
+    entityDistanceNode.minValue = "1";
+    entityDistanceNode.maxValue = "92";
+    entityDistanceNode.step = "1";
+    entityDistanceNode.unit = "chunks";
+    entityDistanceNode.disabled = !gEntityRenderDistanceHookReady.load(std::memory_order_acquire);
+    schema.node(std::move(entityDistanceNode));
+
+    pl::modmenu::ConfigNodeV2 blockEntityDistanceNode;
+    blockEntityDistanceNode.id = "block_entity_render_distance_chunks";
+    blockEntityDistanceNode.key = "block_entity_render_distance_chunks";
+    blockEntityDistanceNode.category = "render_distance";
+    blockEntityDistanceNode.title = "Block entity render distance";
+    blockEntityDistanceNode.description = "Maximum block-entity draw radius from the camera, in chunks. Range: 1 to 92.";
+    blockEntityDistanceNode.type = pl::modmenu::ConfigControlTypeV2::SliderInt;
+    blockEntityDistanceNode.defaultValue = "8";
+    blockEntityDistanceNode.currentValue = std::to_string(gBlockEntityRenderDistanceChunks.load(std::memory_order_relaxed));
+    blockEntityDistanceNode.hasCurrentValue = true;
+    blockEntityDistanceNode.minValue = "1";
+    blockEntityDistanceNode.maxValue = "92";
+    blockEntityDistanceNode.step = "1";
+    blockEntityDistanceNode.unit = "chunks";
+    blockEntityDistanceNode.disabled = !gBlockEntityRenderDistanceHookReady.load(std::memory_order_acquire);
+    schema.node(std::move(blockEntityDistanceNode));
+
+    addInfoNode(schema, "render_distance_status", "render_distance", "Renderer hook status",
+                std::string("Entity renderer: ") +
+                (gEntityRenderDistanceHookReady.load(std::memory_order_acquire) ? "ready" : "unavailable") +
+                " | Block entity renderer: " +
+                (gBlockEntityRenderDistanceHookReady.load(std::memory_order_acquire) ? "ready" : "unavailable"));
 
     pl::modmenu::ConfigNodeV2 cacheNode;
     cacheNode.id = "program_bind_cache";
@@ -827,7 +976,7 @@ BedrockSodiumMod::BedrockSodiumMod()
     : mSelf(*ll::mod::NativeMod::current()) {}
 
 bool BedrockSodiumMod::load() {
-    mSelf.getLogger().info("Sodium+ 1.3.1 loaded for arm64-v8a / Minecraft 1.26.66");
+    mSelf.getLogger().info("Sodium+ 1.3.2 loaded for arm64-v8a / Minecraft 1.26.66");
     return true;
 }
 
@@ -860,6 +1009,7 @@ bool BedrockSodiumMod::enable() {
 
     mSelf.getLogger().info("Sodium+ enabled; EGL present hook: {}",
                            hooksReady ? "ready" : "unavailable");
+    refreshSettingsSchema();
     return true;
 }
 
@@ -875,6 +1025,8 @@ bool BedrockSodiumMod::disable() {
     detail::gVertexArrayBindCacheReady.store(false, std::memory_order_relaxed);
     detail::gFramebufferBindCache.store(false, std::memory_order_relaxed);
     detail::gFramebufferBindCacheReady.store(false, std::memory_order_relaxed);
+    detail::gEntityRenderDistanceHookReady.store(false, std::memory_order_relaxed);
+    detail::gBlockEntityRenderDistanceHookReady.store(false, std::memory_order_relaxed);
     detail::invalidateGlStateCaches();
     detail::gMod.store(nullptr, std::memory_order_release);
 
@@ -905,6 +1057,9 @@ bool BedrockSodiumMod::installHooks() {
     }
     if (!mGlesFallbackLibrary) {
         mGlesFallbackLibrary = dlopen("libGLESv2.so", RTLD_NOW | RTLD_LOCAL);
+    }
+    if (!mMinecraftLibrary) {
+        mMinecraftLibrary = dlopen("libminecraftpe.so", RTLD_NOW | RTLD_LOCAL);
     }
     if (!mEglLibrary) {
         const char *error = dlerror();
@@ -1016,6 +1171,47 @@ bool BedrockSodiumMod::installHooks() {
             deleteFramebuffers, reinterpret_cast<void *>(&detail::deleteFramebuffersDetour),
             &detail::gOriginalDeleteFramebuffers);
     }
+    void *actorRender = detail::findSymbol(
+        mMinecraftLibrary, nullptr,
+        "_ZN21ActorRenderDispatcher6renderER22BaseActorRenderContextR5ActorRK4Vec3S6_RK4Vec2b");
+    if (actorRender) {
+        mEntityRenderHook = pl::memory::HookHandle(
+            actorRender, reinterpret_cast<void *>(&detail::actorRenderDistanceDetour),
+            &detail::gOriginalActorRender);
+    }
+
+    void *vanillaBlockEntityDistance = detail::findSymbol(
+        mMinecraftLibrary, nullptr,
+        "_ZNK17VanillaBlockActor22isWithinRenderDistanceERK4Vec3");
+    if (vanillaBlockEntityDistance) {
+        mVanillaBlockEntityDistanceHook = pl::memory::HookHandle(
+            vanillaBlockEntityDistance,
+            reinterpret_cast<void *>(&detail::vanillaBlockEntityDistanceDetour),
+            &detail::gOriginalVanillaBlockEntityWithinDistance);
+    }
+    void *beaconBlockEntityDistance = detail::findSymbol(
+        mMinecraftLibrary, nullptr,
+        "_ZNK16BeaconBlockActor22isWithinRenderDistanceERK4Vec3");
+    if (beaconBlockEntityDistance) {
+        mBeaconBlockEntityDistanceHook = pl::memory::HookHandle(
+            beaconBlockEntityDistance,
+            reinterpret_cast<void *>(&detail::beaconBlockEntityDistanceDetour),
+            &detail::gOriginalBeaconBlockEntityWithinDistance);
+    }
+
+    const bool entityDistanceReady = mEntityRenderHook.installed();
+    const bool blockEntityDistanceReady =
+        mVanillaBlockEntityDistanceHook.installed() &&
+        mBeaconBlockEntityDistanceHook.installed();
+    detail::gEntityRenderDistanceHookReady.store(entityDistanceReady, std::memory_order_release);
+    detail::gBlockEntityRenderDistanceHookReady.store(blockEntityDistanceReady, std::memory_order_release);
+    if (!entityDistanceReady) {
+        mSelf.getLogger().warn("Entity render-distance slider unavailable: renderer hook not found");
+    }
+    if (!blockEntityDistanceReady) {
+        mSelf.getLogger().warn("Block entity render-distance slider unavailable: renderer hooks not found");
+    }
+
     const bool contextHooksReady = mMakeCurrentHook.installed() && mDestroyContextHook.installed();
     const bool programCacheHooksReady = contextHooksReady && mUseProgramHook.installed() &&
         mDeleteProgramHook.installed() && mLinkProgramHook.installed();
@@ -1057,6 +1253,9 @@ void BedrockSodiumMod::removeHooks() {
     mDeleteVertexArraysHook.reset();
     mBindFramebufferHook.reset();
     mDeleteFramebuffersHook.reset();
+    mEntityRenderHook.reset();
+    mVanillaBlockEntityDistanceHook.reset();
+    mBeaconBlockEntityDistanceHook.reset();
 
     detail::gOriginalSwapBuffers = nullptr;
     detail::gOriginalSwapInterval = nullptr;
@@ -1074,6 +1273,11 @@ void BedrockSodiumMod::removeHooks() {
     detail::gOriginalDeleteVertexArrays = nullptr;
     detail::gOriginalBindFramebuffer = nullptr;
     detail::gOriginalDeleteFramebuffers = nullptr;
+    detail::gOriginalActorRender = nullptr;
+    detail::gOriginalVanillaBlockEntityWithinDistance = nullptr;
+    detail::gOriginalBeaconBlockEntityWithinDistance = nullptr;
+    detail::gEntityRenderDistanceHookReady.store(false, std::memory_order_release);
+    detail::gBlockEntityRenderDistanceHookReady.store(false, std::memory_order_release);
     detail::gProgramBindCacheReady.store(false, std::memory_order_release);
     detail::gTextureBindCacheReady.store(false, std::memory_order_release);
     detail::gBufferBindCacheReady.store(false, std::memory_order_release);
@@ -1083,6 +1287,10 @@ void BedrockSodiumMod::removeHooks() {
 }
 
 void BedrockSodiumMod::closeGraphicsLibraries() {
+    if (mMinecraftLibrary) {
+        dlclose(mMinecraftLibrary);
+        mMinecraftLibrary = nullptr;
+    }
     if (mGlesFallbackLibrary) {
         dlclose(mGlesFallbackLibrary);
         mGlesFallbackLibrary = nullptr;
