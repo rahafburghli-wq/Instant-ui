@@ -43,6 +43,12 @@ private:
     pl::memory::HookHandle mActiveTextureHook;
     pl::memory::HookHandle mBindTextureHook;
     pl::memory::HookHandle mDeleteTexturesHook;
+    pl::memory::HookHandle mBindBufferHook;
+    pl::memory::HookHandle mDeleteBuffersHook;
+    pl::memory::HookHandle mBindVertexArrayHook;
+    pl::memory::HookHandle mDeleteVertexArraysHook;
+    pl::memory::HookHandle mBindFramebufferHook;
+    pl::memory::HookHandle mDeleteFramebuffersHook;
 
     std::atomic<bool> mModuleRegistered{false};
 };
