@@ -1,0 +1,179 @@
+name: Build and publish Sodium+ release
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "native-mods/bedrock-sodium/**"
+      - "ui/**"
+      - "manifest.json"
+      - "tools/build_pack.py"
+      - "tests/**"
+      - ".github/workflows/release.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  ANDROID_PLATFORM: android-28
+  ANDROID_NDK_VERSION: 28.2.13676358
+  PRELOADER_COMMIT: cc08b40a31471d3e2dedb267f5f17b28da2b0604
+
+jobs:
+  build-instant-ui:
+    name: Build Instant UI mcpack
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Run resource-pack tests
+        run: python -m unittest discover -s tests -v
+      - name: Build and validate mcpack
+        run: python tools/build_pack.py
+      - name: Upload mcpack
+        uses: actions/upload-artifact@v4
+        with:
+          name: InstantUI-Fast-Bedrock-1.26.66
+          path: dist/InstantUI-Bedrock-1.26.66.mcpack
+          if-no-files-found: error
+          retention-days: 7
+
+  build-sodium-plus:
+    name: Build Sodium+ ARM64 levipack
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Sodium+ source
+        uses: actions/checkout@v4
+      - name: Checkout LeviLauncher Android preloader
+        uses: actions/checkout@v4
+        with:
+          repository: LiteLDev/preloader-android
+          ref: ${{ env.PRELOADER_COMMIT }}
+          path: native-mods/bedrock-sodium/third_party/preloader
+      - name: Set up Android command-line tools
+        uses: android-actions/setup-android@v4
+      - name: Install Android SDK packages
+        shell: bash
+        run: |
+          set -euo pipefail
+          sdkmanager "platform-tools" "platforms;android-28" "cmake;3.22.1" "ndk;28.2.13676358"
+          sudo apt-get update
+          sudo apt-get install -y ninja-build
+      - name: Configure ARM64 build
+        shell: bash
+        run: |
+          set -euo pipefail
+          export ANDROID_NDK_HOME="${ANDROID_HOME}/ndk/${ANDROID_NDK_VERSION}"
+          cmake -S native-mods/bedrock-sodium -B build/bedrock-sodium-arm64 -G Ninja \
+            -DCMAKE_TOOLCHAIN_FILE="${ANDROID_NDK_HOME}/build/cmake/android.toolchain.cmake" \
+            -DANDROID_ABI=arm64-v8a \
+            -DANDROID_PLATFORM="${ANDROID_PLATFORM}" \
+            -DANDROID_STL=c++_shared \
+            -DPRELOADER_ANDROID_ROOT="${GITHUB_WORKSPACE}/native-mods/bedrock-sodium/third_party/preloader" \
+            -DCMAKE_BUILD_TYPE=Release
+      - name: Build and package
+        run: cmake --build build/bedrock-sodium-arm64 --target levi_package --parallel 2
+      - name: Verify native library, manifest and LeviPack
+        shell: bash
+        run: |
+          set -euo pipefail
+          SO="build/bedrock-sodium-arm64/out/arm64-v8a/libbedrock_sodium.so"
+          PACK="build/bedrock-sodium-arm64/sodium-plus-1.2.0-arm64-v8a.levipack"
+          test -s "$SO"
+          test -s "$PACK"
+          readelf -h "$SO" | tee /tmp/sodium-plus-elf.txt
+          grep -q "Class:.*ELF64" /tmp/sodium-plus-elf.txt
+          grep -q "Machine:.*AArch64" /tmp/sodium-plus-elf.txt
+          readelf -Ws "$SO" > /tmp/sodium-plus-symbols.txt
+          grep -q "PLGetModRegistration" /tmp/sodium-plus-symbols.txt
+          unzip -t "$PACK"
+          python - "$PACK" <<'PY'
+          import json, re, sys, zipfile
+          path = sys.argv[1]
+          expected = {
+              "bedrock_sodium/manifest.json",
+              "bedrock_sodium/libbedrock_sodium.so",
+              "bedrock_sodium/icon.png",
+          }
+          with zipfile.ZipFile(path) as archive:
+              names = {name for name in archive.namelist() if not name.endswith("/")}
+              assert names == expected, f"Unexpected LeviPack entries: {sorted(names)}"
+              manifest = json.loads(archive.read("bedrock_sodium/manifest.json"))
+              assert manifest["type"] == "preload-native"
+              assert manifest["name"] == "Sodium+"
+              assert manifest["icon"] == "icon.png"
+              assert manifest["entry"] == "libbedrock_sodium.so"
+              patterns = manifest["minecraft_versions"]
+              assert patterns == ["1.26.66*"], patterns
+              matcher = re.compile("^" + re.escape(patterns[0]).replace(r"\\*", ".*") + "$")
+              assert matcher.fullmatch("1.26.66")
+              assert matcher.fullmatch("1.26.66.0")
+              assert matcher.fullmatch("1.26.66.0-XIAOMI")
+              assert not matcher.fullmatch("1.26.67")
+          PY
+      - name: Upload LeviPack
+        uses: actions/upload-artifact@v4
+        with:
+          name: Sodium-Plus-1.2.0-arm64-v8a
+          path: build/bedrock-sodium-arm64/sodium-plus-1.2.0-arm64-v8a.levipack
+          if-no-files-found: error
+          retention-days: 7
+
+  publish-release:
+    name: Publish one release with both packs
+    runs-on: ubuntu-latest
+    needs: [build-instant-ui, build-sodium-plus]
+    permissions:
+      contents: write
+    steps:
+      - name: Download Instant UI artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: InstantUI-Fast-Bedrock-1.26.66
+          path: release-assets
+      - name: Download Sodium+ artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: Sodium-Plus-1.2.0-arm64-v8a
+          path: release-assets
+      - name: Verify both release assets
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -s release-assets/InstantUI-Bedrock-1.26.66.mcpack
+          test -s release-assets/sodium-plus-1.2.0-arm64-v8a.levipack
+          ls -lh release-assets
+      - name: Publish GitHub release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: sodium-plus-1.2.0-bedrock-1.26.66
+          name: Sodium+ 1.2.0 — Bedrock 1.26.66
+          target_commitish: main
+          draft: false
+          prerelease: false
+          make_latest: true
+          overwrite_files: true
+          files: |
+            release-assets/InstantUI-Bedrock-1.26.66.mcpack
+            release-assets/sodium-plus-1.2.0-arm64-v8a.levipack
+          body: |
+            ## Sodium+ 1.2.0 for Minecraft Bedrock 1.26.66
+
+            This release includes both installable files:
+
+            - Sodium+ ARM64 LeviPack — Android device-aware maximum-FPS profile, optional program and texture binding caches, editable manual settings, and the green Sodium+ icon.
+            - Instant UI mcpack — zeros supported screen/container transition timings and the loading-bar animation timing.
+
+            ### Install
+            1. Import the .levipack from LeviLauncher's Mods page.
+            2. Enable Sodium+ and check its Automatic optimization category.
+            3. Import the .mcpack into Minecraft and activate it in Global Resources.
+
+            The GL state caches are experimental. Disable a cache if you experience rendering glitches. The resource pack removes supported UI animation delays; it does not speed up world generation, networking or game startup.
+
+            Built for Android ARM64 and Bedrock 1.26.66.
