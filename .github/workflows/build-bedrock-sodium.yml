@@ -33,14 +33,16 @@ jobs:
           ref: ${{ env.PRELOADER_COMMIT }}
           path: native-mods/bedrock-sodium/third_party/preloader
 
-      - name: Set up Android SDK
+      - name: Set up Android command-line tools
         uses: android-actions/setup-android@v4
-        with:
-          packages: |
-            platform-tools
-            platforms;android-28
-            cmake;3.22.1
-            ndk;28.2.13676358
+
+      - name: Install Android SDK packages
+        shell: bash
+        run: |
+          set -euo pipefail
+          sdkmanager "platform-tools" "platforms;android-28" "cmake;3.22.1" "ndk;28.2.13676358"
+          sudo apt-get update
+          sudo apt-get install -y ninja-build
 
       - name: Configure ARM64 build
         shell: bash
@@ -69,7 +71,8 @@ jobs:
           readelf -h "$SO" | tee /tmp/bedrock-sodium-elf.txt
           grep -q "Class:.*ELF64" /tmp/bedrock-sodium-elf.txt
           grep -q "Machine:.*AArch64" /tmp/bedrock-sodium-elf.txt
-          readelf -Ws "$SO" | grep -q "PLGetModRegistration"
+          readelf -Ws "$SO" > /tmp/bedrock-sodium-symbols.txt
+          grep -q "PLGetModRegistration" /tmp/bedrock-sodium-symbols.txt
           unzip -t "$PACK"
           python - "$PACK" <<'PY'
           import json, sys, zipfile
