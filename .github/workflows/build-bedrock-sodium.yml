@@ -82,7 +82,7 @@ jobs:
               "bedrock_sodium/libbedrock_sodium.so",
           }
           with zipfile.ZipFile(path) as archive:
-              names = set(archive.namelist())
+              names = {name for name in archive.namelist() if not name.endswith("/")}
               assert names == expected, f"Unexpected LeviPack entries: {sorted(names)}"
               manifest = json.loads(archive.read("bedrock_sodium/manifest.json"))
               assert manifest["type"] == "preload-native"
