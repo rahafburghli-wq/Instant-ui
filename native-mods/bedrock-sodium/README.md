@@ -1,4 +1,4 @@
-# Sodium+ 1.2.0 (ARM64 LeviPack)
+# Sodium+ 1.3.0 (ARM64 LeviPack)
 
 Native Bedrock/LeviLauncher performance mod with device-aware maximum-FPS profiles and editable manual settings.
 
@@ -18,7 +18,10 @@ The thresholds account for Android reporting somewhat less usable memory than th
 
 - Redundant glUseProgram calls can be skipped while context, link and program deletion hooks remain active.
 - Redundant glActiveTexture and glBindTexture calls can be skipped per active texture unit and supported texture target.
-- Texture binding caches are invalidated on context changes and texture deletion. Both caches stay off if their complete hook sets do not install.
+- Redundant glBindBuffer calls are cached only for GL_ARRAY_BUFFER; all other buffer targets always pass through unchanged.
+- Redundant glBindVertexArray calls can be skipped with context and deletion invalidation.
+- Redundant glBindFramebuffer calls can be skipped while read and draw framebuffer bindings are tracked independently.
+- All state caches are invalidated on context changes and the relevant object deletions. Each cache stays off if its complete hook set does not install.
 - Manual settings can override either cache independently. Disable the texture cache first if textures flicker, appear stale or render incorrectly.
 
 These caches are experimental optimizations of redundant state-setting calls, not a replacement for Bedrock's renderer. A GL call being skipped does not guarantee an FPS gain on every world or driver.
@@ -29,6 +32,7 @@ These caches are experimental optimizations of redundant state-setting calls, no
 - Disable VSync.
 - Skip redundant GL program binds.
 - Skip redundant GL texture binds.
+- Skip redundant GL array-buffer, vertex-array and framebuffer binds.
 - Automatic optimization and a reset button to clear manual overrides.
 
 Manual values take priority over subsequent scans until Reset manual overrides is pressed.
@@ -39,7 +43,7 @@ Instant UI overrides Bedrock's standard UI transition timing variables and loadi
 
 ## Limits
 
-Sodium+ does not overclock CPU/GPU, change Android's governor, bypass thermal limits, modify Minecraft's internal chunk renderer, add entity culling, or change render distance. VSync-off mode may increase heat, battery drain and tearing. Stop using experimental GL caches if visual glitches or crashes appear.
+Sodium+ does not overclock CPU/GPU, change Android's governor, bypass thermal limits, modify Minecraft's internal chunk renderer, add entity culling, or change render distance. Entity culling is not included because this build does not expose a safe Bedrock entity visibility/render-list interface; attempting it through generic GL hooks could incorrectly hide visible entities. VSync-off mode may increase heat, battery drain and tearing. Stop using experimental GL caches if visual glitches or crashes appear.
 
 No fixed memory offsets, server packet hooks, movement edits or gameplay automation are used.
 
@@ -50,12 +54,12 @@ No fixed memory offsets, server packet hooks, movement edits or gameplay automat
 - LeviLauncher Android native preloader
 - Android NDK 28.2.13676358 (r28c)
 
-GitHub Actions builds sodium-plus-1.2.0-arm64-v8a.levipack.
+GitHub Actions builds sodium-plus-1.3.0-arm64-v8a.levipack.
 
 ## Install and test
 
 1. Remove older Sodium+ versions from LeviLauncher.
-2. Import sodium-plus-1.2.0-arm64-v8a.levipack.
+2. Import sodium-plus-1.3.0-arm64-v8a.levipack.
 3. Enable Sodium+ and check the detected tier in its Automatic optimization category.
 4. Test identical world and render settings before/after; compare average FPS and frame-time, not only peak FPS.
 5. If texture issues appear, disable Skip redundant GL texture binds; if program/shader issues appear, disable Skip redundant GL program binds.
