@@ -14,7 +14,7 @@ When enabled, Sodium+ scans Android system properties for the phone manufacturer
 
 Manual settings are always available. Changing VSync or GL program caching marks that setting as a manual override; automatic scans leave it alone until **Reset manual overrides** is pressed. The FPS HUD can also be edited independently.
 
-The profile is based on reported hardware capability, not a per-device benchmark. It cannot safely change Bedrock's internal render distance, chunk renderer, entity culling, thermal limits or Android CPU governor.
+The package matches Bedrock version strings beginning with 1.26.66 (including full build strings such as 1.26.66.0). It intentionally does not match later patch releases. The profile is based on reported hardware capability, not a per-device benchmark. It cannot safely change Bedrock's internal render distance, chunk renderer, entity culling, thermal limits or Android CPU governor.
 
 ## Included
 
@@ -57,11 +57,11 @@ cmake -S . -B build-arm64 -G Ninja \
 cmake --build build-arm64 --target levi_package --parallel
 ```
 
-The output is build-arm64/sodium-plus-1.1.0-arm64-v8a.levipack.
+The output is build-arm64/sodium-plus-1.1.1-arm64-v8a.levipack.
 
 ## Install
 
-1. Import sodium-plus-1.1.0-arm64-v8a.levipack in LeviLauncher.
+1. Import sodium-plus-1.1.1-arm64-v8a.levipack in LeviLauncher.
 2. Enable the Sodium+ module in LeviLauncher's Mod Menu.
 3. Keep the FPS/frame-time HUD enabled for the first benchmark.
 4. Check the detected model, SoC, RAM and CPU profile under Automatic optimization.
