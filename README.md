@@ -18,7 +18,7 @@ This changes UI animation timing only. It does not shorten world loading, networ
 
 Source: native-mods/bedrock-sodium/
 
-GitHub Actions builds sodium-plus-1.3.0-arm64-v8a.levipack for ARM64 and Bedrock 1.26.66. The device scan selects Maximum FPS, Balanced or Conservative based on reported memory and cores. Manual settings remain editable and override subsequent scans until reset.
+GitHub Actions builds sodium-plus-1.3.1-arm64-v8a.levipack for ARM64 and Bedrock 1.26.66. The device scan selects Maximum FPS, Balanced or Conservative based on reported memory and cores. Manual settings remain editable and override subsequent scans until reset.
 
 The redundant GL state caches are experimental and only enabled if their complete EGL/GL hook sets install. Compare frame-time and watch for texture/rendering glitches. VSync-off mode can increase heat and battery use.
 

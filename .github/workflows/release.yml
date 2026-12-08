@@ -83,7 +83,7 @@ jobs:
         run: |
           set -euo pipefail
           SO="build/bedrock-sodium-arm64/out/arm64-v8a/libbedrock_sodium.so"
-          PACK="build/bedrock-sodium-arm64/sodium-plus-1.3.0-arm64-v8a.levipack"
+          PACK="build/bedrock-sodium-arm64/sodium-plus-1.3.1-arm64-v8a.levipack"
           test -s "$SO"
           test -s "$PACK"
           readelf -h "$SO" | tee /tmp/sodium-plus-elf.txt
@@ -107,6 +107,7 @@ jobs:
               assert manifest["type"] == "preload-native"
               assert manifest["name"] == "Sodium+"
               assert manifest["icon"] == "icon.png"
+              assert manifest["version"] == "1.3.1", manifest["version"]
               assert manifest["entry"] == "libbedrock_sodium.so"
               patterns = manifest["minecraft_versions"]
               assert patterns == ["1.26.66*"], patterns
@@ -119,8 +120,8 @@ jobs:
       - name: Upload LeviPack
         uses: actions/upload-artifact@v4
         with:
-          name: Sodium-Plus-1.3.0-arm64-v8a
-          path: build/bedrock-sodium-arm64/sodium-plus-1.3.0-arm64-v8a.levipack
+          name: Sodium-Plus-1.3.1-arm64-v8a
+          path: build/bedrock-sodium-arm64/sodium-plus-1.3.1-arm64-v8a.levipack
           if-no-files-found: error
           retention-days: 7
 
@@ -139,20 +140,20 @@ jobs:
       - name: Download Sodium+ artifact
         uses: actions/download-artifact@v4
         with:
-          name: Sodium-Plus-1.3.0-arm64-v8a
+          name: Sodium-Plus-1.3.1-arm64-v8a
           path: release-assets
       - name: Verify both release assets
         shell: bash
         run: |
           set -euo pipefail
           test -s release-assets/InstantUI-Bedrock-1.26.66.mcpack
-          test -s release-assets/sodium-plus-1.3.0-arm64-v8a.levipack
+          test -s release-assets/sodium-plus-1.3.1-arm64-v8a.levipack
           ls -lh release-assets
       - name: Publish GitHub release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: sodium-plus-1.3.0-bedrock-1.26.66
-          name: Sodium+ 1.3.0 — Bedrock 1.26.66
+          tag_name: sodium-plus-1.3.1-bedrock-1.26.66
+          name: Sodium+ 1.3.1 — Bedrock 1.26.66
           target_commitish: main
           draft: false
           prerelease: false
@@ -160,9 +161,9 @@ jobs:
           overwrite_files: true
           files: |
             release-assets/InstantUI-Bedrock-1.26.66.mcpack
-            release-assets/sodium-plus-1.3.0-arm64-v8a.levipack
+            release-assets/sodium-plus-1.3.1-arm64-v8a.levipack
           body: |
-            ## Sodium+ 1.3.0 for Minecraft Bedrock 1.26.66
+            ## Sodium+ 1.3.1 for Minecraft Bedrock 1.26.66
 
             This release includes both installable files:
 
