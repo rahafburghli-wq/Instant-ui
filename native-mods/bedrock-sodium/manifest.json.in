@@ -1,6 +1,7 @@
 {
   "type": "preload-native",
   "name": "@MOD_NAME@",
+  "icon": "icon.png",
   "author": "@MOD_AUTHOR@",
   "version": "@MOD_VERSION@",
   "entry": "libbedrock_sodium.so",

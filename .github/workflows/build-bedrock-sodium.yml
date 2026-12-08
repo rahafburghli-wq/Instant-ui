@@ -1,4 +1,4 @@
-name: Build Bedrock Sodium LeviPack (ARM64)
+name: Build Sodium+ LeviPack (ARM64)
 
 on:
   push:
@@ -65,7 +65,7 @@ jobs:
         run: |
           set -euo pipefail
           SO="build/bedrock-sodium-arm64/out/arm64-v8a/libbedrock_sodium.so"
-          PACK="build/bedrock-sodium-arm64/bedrock-sodium-1.0.0-arm64-v8a.levipack"
+          PACK="build/bedrock-sodium-arm64/sodium-plus-1.1.0-arm64-v8a.levipack"
           test -s "$SO"
           test -s "$PACK"
           readelf -h "$SO" | tee /tmp/bedrock-sodium-elf.txt
@@ -80,12 +80,15 @@ jobs:
           expected = {
               "bedrock_sodium/manifest.json",
               "bedrock_sodium/libbedrock_sodium.so",
+              "bedrock_sodium/icon.png",
           }
           with zipfile.ZipFile(path) as archive:
               names = {name for name in archive.namelist() if not name.endswith("/")}
               assert names == expected, f"Unexpected LeviPack entries: {sorted(names)}"
               manifest = json.loads(archive.read("bedrock_sodium/manifest.json"))
               assert manifest["type"] == "preload-native"
+              assert manifest["name"] == "Sodium+"
+              assert manifest["icon"] == "icon.png"
               assert manifest["entry"] == "libbedrock_sodium.so"
               assert manifest["minecraft_versions"] == ["1.26.66"]
           PY
@@ -93,7 +96,7 @@ jobs:
       - name: Upload Bedrock Sodium LeviPack
         uses: actions/upload-artifact@v4
         with:
-          name: Bedrock-Sodium-1.0.0-arm64-v8a
-          path: build/bedrock-sodium-arm64/bedrock-sodium-1.0.0-arm64-v8a.levipack
+          name: Sodium-Plus-1.1.0-arm64-v8a
+          path: build/bedrock-sodium-arm64/sodium-plus-1.1.0-arm64-v8a.levipack
           if-no-files-found: error
           retention-days: 30

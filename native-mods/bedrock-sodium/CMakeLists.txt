@@ -15,9 +15,9 @@ if(NOT CMAKE_ANDROID_ARCH_ABI STREQUAL "arm64-v8a")
 endif()
 
 set(MOD_ID "bedrock_sodium")
-set(MOD_NAME "Bedrock Sodium")
+set(MOD_NAME "Sodium+")
 set(MOD_AUTHOR "Instant UI Project")
-set(MOD_VERSION "1.0.0")
+set(MOD_VERSION "1.1.0")
 set(MOD_MINECRAFT_VERSIONS [=[["1.26.66"]]=])
 
 set(PRELOADER_ANDROID_ROOT
@@ -39,6 +39,7 @@ set(CMAKE_LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/out/${CMAKE_ANDROID_ARCH
 add_library(bedrock_sodium SHARED
     src/main.cpp
     src/mod/BedrockSodium.cpp
+    src/optimizer/DeviceProfile.cpp
 )
 
 target_include_directories(bedrock_sodium PRIVATE
@@ -86,13 +87,14 @@ configure_file(
 
 set(LEVI_PACKAGE_ROOT "${CMAKE_CURRENT_BINARY_DIR}/package")
 set(LEVI_PACKAGE_MOD_DIR "${LEVI_PACKAGE_ROOT}/${MOD_ID}")
-set(LEVI_PACKAGE_FILE "${CMAKE_CURRENT_BINARY_DIR}/bedrock-sodium-${MOD_VERSION}-arm64-v8a.levipack")
+set(LEVI_PACKAGE_FILE "${CMAKE_CURRENT_BINARY_DIR}/sodium-plus-${MOD_VERSION}-arm64-v8a.levipack")
 
 add_custom_target(levi_package
     COMMAND "${CMAKE_COMMAND}" -E rm -rf "${LEVI_PACKAGE_ROOT}"
     COMMAND "${CMAKE_COMMAND}" -E make_directory "${LEVI_PACKAGE_MOD_DIR}"
     COMMAND "${CMAKE_COMMAND}" -E copy "$<TARGET_FILE:bedrock_sodium>" "${LEVI_PACKAGE_MOD_DIR}/libbedrock_sodium.so"
     COMMAND "${CMAKE_COMMAND}" -E copy "${CMAKE_CURRENT_BINARY_DIR}/manifest.json" "${LEVI_PACKAGE_MOD_DIR}/manifest.json"
+    COMMAND "${CMAKE_COMMAND}" -E copy "${CMAKE_CURRENT_SOURCE_DIR}/icon.png" "${LEVI_PACKAGE_MOD_DIR}/icon.png"
     COMMAND "${CMAKE_COMMAND}" -E chdir "${LEVI_PACKAGE_ROOT}" "${CMAKE_COMMAND}" -E tar "cf" "${LEVI_PACKAGE_FILE}" --format=zip "${MOD_ID}"
     DEPENDS bedrock_sodium
     COMMENT "Packaging Bedrock Sodium for LeviLauncher"
