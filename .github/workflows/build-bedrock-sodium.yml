@@ -65,7 +65,7 @@ jobs:
         run: |
           set -euo pipefail
           SO="build/bedrock-sodium-arm64/out/arm64-v8a/libbedrock_sodium.so"
-          PACK="build/bedrock-sodium-arm64/sodium-plus-1.3.3-arm64-v8a.levipack"
+          PACK="build/bedrock-sodium-arm64/sodium-plus-1.3.4-arm64-v8a.levipack"
           test -s "$SO"
           test -s "$PACK"
           readelf -h "$SO" | tee /tmp/bedrock-sodium-elf.txt
@@ -89,7 +89,7 @@ jobs:
               assert manifest["type"] == "preload-native"
               assert manifest["name"] == "Sodium+"
               assert manifest["icon"] == "icon.png"
-              assert manifest["version"] == "1.3.3", manifest["version"]
+              assert manifest["version"] == "1.3.4", manifest["version"]
               assert manifest["entry"] == "libbedrock_sodium.so"
 
               # Validate the bundled icon as a real decodable PNG, not just a ZIP entry.
@@ -133,7 +133,7 @@ jobs:
       - name: Upload Bedrock Sodium LeviPack
         uses: actions/upload-artifact@v4
         with:
-          name: Sodium-Plus-1.3.3-arm64-v8a
-          path: build/bedrock-sodium-arm64/sodium-plus-1.3.3-arm64-v8a.levipack
+          name: Sodium-Plus-1.3.4-arm64-v8a
+          path: build/bedrock-sodium-arm64/sodium-plus-1.3.4-arm64-v8a.levipack
           if-no-files-found: error
           retention-days: 30
