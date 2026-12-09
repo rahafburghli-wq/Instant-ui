@@ -1,0 +1,170 @@
+name: Publish Instant Inventory 0.1.4 for Bedrock 1.26.66
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/publish-instant-inventory-12666.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  ANDROID_PLATFORM: android-28
+  ANDROID_NDK_VERSION: 28.2.13676358
+  PRELOADER_COMMIT: cc08b40a31471d3e2dedb267f5f17b28da2b0604
+
+jobs:
+  build:
+    name: Build and verify Instant Inventory 0.1.4 (1.26.66)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Instant Inventory source
+        uses: actions/checkout@v4
+        with:
+          ref: instant-inventory-12666-test
+
+      - name: Checkout LeviLauncher Android preloader
+        uses: actions/checkout@v4
+        with:
+          repository: LiteLDev/preloader-android
+          ref: ${{ env.PRELOADER_COMMIT }}
+          path: native-mods/instant-inventory/third_party/preloader
+
+      - name: Set up Android command-line tools
+        uses: android-actions/setup-android@v4
+
+      - name: Install Android SDK packages
+        shell: bash
+        run: |
+          set -euo pipefail
+          sdkmanager "platform-tools" "platforms;android-28" "cmake;3.22.1" "ndk;28.2.13676358"
+          sudo apt-get update
+          sudo apt-get install -y ninja-build
+
+      - name: Configure ARM64 build
+        shell: bash
+        run: |
+          set -euo pipefail
+          export ANDROID_NDK_HOME="${ANDROID_HOME}/ndk/${ANDROID_NDK_VERSION}"
+          cmake -S native-mods/instant-inventory -B build/instant-inventory-arm64 -G Ninja \
+            -DCMAKE_TOOLCHAIN_FILE="${ANDROID_NDK_HOME}/build/cmake/android.toolchain.cmake" \
+            -DANDROID_ABI=arm64-v8a \
+            -DANDROID_PLATFORM="${ANDROID_PLATFORM}" \
+            -DANDROID_STL=c++_shared \
+            -DPRELOADER_ANDROID_ROOT="${GITHUB_WORKSPACE}/native-mods/instant-inventory/third_party/preloader" \
+            -DCMAKE_BUILD_TYPE=Release
+
+      - name: Build and package
+        run: cmake --build build/instant-inventory-arm64 --target levi_package --parallel 2
+
+      - name: Verify native library and LeviPack
+        shell: bash
+        run: |
+          set -euo pipefail
+          SO="build/instant-inventory-arm64/out/arm64-v8a/libinstant_inventory.so"
+          PACK="build/instant-inventory-arm64/instant-inventory-0.1.4-arm64-v8a.levipack"
+          test -s "$SO"
+          test -s "$PACK"
+          readelf -h "$SO" | tee /tmp/instant-inventory-elf.txt
+          grep -q "Class:.*ELF64" /tmp/instant-inventory-elf.txt
+          grep -q "Machine:.*AArch64" /tmp/instant-inventory-elf.txt
+          readelf -Ws "$SO" | grep -q "PLGetModRegistration"
+          unzip -t "$PACK"
+          python - "$PACK" <<'PY'
+          import json, sys, zipfile
+          path = sys.argv[1]
+          expected = {
+              "instant_inventory/manifest.json",
+              "instant_inventory/libinstant_inventory.so",
+          }
+          with zipfile.ZipFile(path) as archive:
+              names = {name for name in archive.namelist() if not name.endswith("/")}
+              assert names == expected, f"Unexpected LeviPack entries: {sorted(names)}"
+              manifest = json.loads(archive.read("instant_inventory/manifest.json"))
+              assert manifest["type"] == "preload-native"
+              assert manifest["name"] == "Instant Inventory"
+              assert manifest["version"] == "0.1.4"
+              assert manifest["entry"] == "libinstant_inventory.so"
+              assert manifest["minecraft_versions"] == ["1.26.66*"]
+          PY
+
+      - name: Upload LeviPack artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Instant-Inventory-0.1.4-Bedrock-1.26.66-arm64-v8a
+          path: build/instant-inventory-arm64/instant-inventory-0.1.4-arm64-v8a.levipack
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    name: Update the existing Bedrock 1.26.66 release
+    runs-on: ubuntu-latest
+    needs: [build]
+    permissions:
+      contents: write
+    steps:
+      - name: Download verified LeviPack
+        uses: actions/download-artifact@v4
+        with:
+          name: Instant-Inventory-0.1.4-Bedrock-1.26.66-arm64-v8a
+          path: release-assets
+
+      - name: Remove obsolete 0.1.3 release asset
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const release = await github.rest.repos.getReleaseByTag({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              tag: "sodium-plus-2.0.0-bedrock-1.26.66"
+            });
+            const assets = await github.rest.repos.listReleaseAssets({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              release_id: release.data.id,
+              per_page: 100
+            });
+            for (const asset of assets.data) {
+              if (asset.name === "instant-inventory-0.1.3-arm64-v8a.levipack") {
+                await github.rest.repos.deleteReleaseAsset({
+                  owner: context.repo.owner,
+                  repo: context.repo.repo,
+                  asset_id: asset.id
+                });
+              }
+            }
+
+      - name: Publish Instant Inventory 0.1.4 asset
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: sodium-plus-2.0.0-bedrock-1.26.66
+          name: Sodium+ 2.0.0 + Instant Inventory 0.1.4 — Bedrock 1.26.66
+          target_commitish: main
+          draft: false
+          prerelease: false
+          make_latest: false
+          overwrite_files: true
+          files: |
+            release-assets/instant-inventory-0.1.4-arm64-v8a.levipack
+          body: |
+            ## Sodium+ 2.0.0 + Instant Inventory 0.1.4 for Minecraft Bedrock 1.26.66
+
+            This release contains three separate installable files:
+            - Sodium+ 2.0.0 ARM64 LeviPack.
+            - Instant UI 1.26.66 resource pack (.mcpack).
+            - Instant Inventory 0.1.4 ARM64 LeviPack.
+
+            ### Instant Inventory 0.1.4 performance fix
+            - Removes the persistent EGL frame watcher after hook initialization.
+            - Stops repeating expensive native signature resolution on every frame after an initialization failure; the feature fails closed and leaves vanilla inventory behavior active.
+            - Uses cached packet vtable checks for InteractPacket and ContainerClosePacket and forwards all unrelated packets directly to the original network functions.
+            - Retains the local and remote multiplayer inventory synchronization logic.
+
+            ### Install
+            Import the Instant Inventory .levipack in LeviLauncher, and enable it in the Mods page. Import the Instant UI .mcpack into Minecraft and activate it in Global Resources. Avoid enabling multiple versions of Instant Inventory at once.
+
+            This asset is built for Android ARM64 and Bedrock 1.26.66 only. It is not a Bedrock 1.26.70 build. The native mod build passed CI package checks, but has not been runtime-tested here on a physical device; actual FPS and in-game stability still need device testing.
+
+            The 1.26.70 Sodium+/Instant UI release is separate and remains the latest release.
