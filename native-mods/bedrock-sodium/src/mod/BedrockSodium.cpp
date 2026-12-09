@@ -5,6 +5,8 @@
 #include <GLES3/gl3.h>
 
 #include <algorithm>
+#include <cstdio>
+#include <cstdlib>
 #include <array>
 #include <atomic>
 #include <chrono>
@@ -15,9 +17,12 @@
 #include <cstdint>
 #include <dlfcn.h>
 #include <limits>
+#include <sys/types.h>
+#include <unistd.h>
 #include <mutex>
 #include <string>
 #include <string_view>
+#include <thread>
 
 #include <pl/ModMenu.hpp>
 #include <pl/memory/Hook.hpp>
@@ -113,6 +118,15 @@ std::atomic<std::uint64_t> gSkippedVertexArrayCalls{0};
 std::atomic<std::uint64_t> gSkippedFramebufferCalls{0};
 std::atomic<float> gFps{0.0f};
 std::atomic<float> gFrameMilliseconds{0.0f};
+std::atomic<bool> gAdaptiveGuardEnabled{true};
+std::atomic<bool> gMemoryPressure{false};
+std::atomic<bool> gMemoryMonitorReady{false};
+std::atomic<int> gMemoryAvailableMb{-1};
+std::atomic<bool> gFrameSpikeGuard{false};
+std::atomic<bool> gPerformanceHintEnabled{true};
+std::atomic<bool> gPerformanceHintApiReady{false};
+std::atomic<bool> gPerformanceHintReady{false};
+std::atomic<std::int32_t> gPerformanceHintThreadId{0};
 
 void *gOriginalSwapBuffers{};
 void *gOriginalSwapInterval{};
@@ -132,6 +146,27 @@ void *gOriginalBindFramebuffer{};
 void *gOriginalDeleteFramebuffers{};
 void *gOriginalSetupFog{};
 void *gOriginalRecalculateRenderDistance{};
+
+struct APerformanceHintManager;
+struct APerformanceHintSession;
+using PerformanceHintGetManagerFn = APerformanceHintManager *(*)();
+using PerformanceHintCreateSessionFn = APerformanceHintSession *(*)
+    (APerformanceHintManager *, const std::int32_t *, std::size_t, std::int64_t);
+using PerformanceHintCloseSessionFn = void (*)(APerformanceHintSession *);
+using PerformanceHintReportDurationFn = int (*)(APerformanceHintSession *, std::int64_t);
+
+struct PerformanceHintApi {
+    void *library{};
+    PerformanceHintGetManagerFn getManager{};
+    PerformanceHintCreateSessionFn createSession{};
+    PerformanceHintCloseSessionFn closeSession{};
+    PerformanceHintReportDurationFn reportDuration{};
+};
+PerformanceHintApi gPerformanceHintApi;
+std::once_flag gPerformanceHintApiOnce;
+thread_local APerformanceHintSession *tPerformanceHintSession{};
+thread_local bool tPerformanceHintAttempted{};
+constexpr std::int64_t kPerformanceHintTargetNs = 8'333'333; // 120 Hz target.
 
 struct ProgramCache {
     EGLContext context{EGL_NO_CONTEXT};
@@ -181,6 +216,133 @@ thread_local EGLSurface tIntervalSurface{EGL_NO_SURFACE};
 thread_local EGLint tRequestedSwapInterval{1};
 thread_local EGLint tAppliedSwapInterval{std::numeric_limits<EGLint>::min()};
 thread_local bool tHasRequestedSwapInterval{false};
+
+void resolvePerformanceHintApi() {
+    std::call_once(gPerformanceHintApiOnce, [] {
+        auto &api = gPerformanceHintApi;
+        api.library = dlopen("libandroid.so", RTLD_NOW | RTLD_LOCAL);
+        if (!api.library) return;
+        api.getManager = reinterpret_cast<PerformanceHintGetManagerFn>(
+            dlsym(api.library, "APerformanceHint_getManager"));
+        api.createSession = reinterpret_cast<PerformanceHintCreateSessionFn>(
+            dlsym(api.library, "APerformanceHint_createSession"));
+        api.closeSession = reinterpret_cast<PerformanceHintCloseSessionFn>(
+            dlsym(api.library, "APerformanceHint_closeSession"));
+        api.reportDuration = reinterpret_cast<PerformanceHintReportDurationFn>(
+            dlsym(api.library, "APerformanceHint_reportActualWorkDuration"));
+        const bool ready = api.getManager && api.createSession &&
+                           api.closeSession && api.reportDuration;
+        gPerformanceHintApiReady.store(ready, std::memory_order_release);
+    });
+}
+
+void closePerformanceHintForCurrentThread() {
+    if (tPerformanceHintSession && gPerformanceHintApi.closeSession) {
+        gPerformanceHintApi.closeSession(tPerformanceHintSession);
+    }
+    tPerformanceHintSession = nullptr;
+    tPerformanceHintAttempted = false;
+    gPerformanceHintReady.store(false, std::memory_order_release);
+    gPerformanceHintThreadId.store(0, std::memory_order_relaxed);
+}
+
+void updateAndroidPerformanceHint(std::int64_t actualFrameDurationNs) {
+    if (!gPerformanceHintEnabled.load(std::memory_order_relaxed) ||
+        !gModuleEnabled.load(std::memory_order_relaxed)) {
+        closePerformanceHintForCurrentThread();
+        return;
+    }
+    if (!gPerformanceHintApiReady.load(std::memory_order_acquire)) return;
+
+    if (!tPerformanceHintAttempted) {
+        tPerformanceHintAttempted = true;
+        APerformanceHintManager *manager = gPerformanceHintApi.getManager
+            ? gPerformanceHintApi.getManager() : nullptr;
+        const std::int32_t tid = static_cast<std::int32_t>(gettid());
+        if (manager && tid > 0 && gPerformanceHintApi.createSession) {
+            tPerformanceHintSession = gPerformanceHintApi.createSession(
+                manager, &tid, 1, kPerformanceHintTargetNs);
+            if (tPerformanceHintSession) {
+                gPerformanceHintThreadId.store(tid, std::memory_order_relaxed);
+                gPerformanceHintReady.store(true, std::memory_order_release);
+            }
+        }
+    }
+
+    if (tPerformanceHintSession && actualFrameDurationNs > 0 &&
+        gPerformanceHintApi.reportDuration) {
+        const int result = gPerformanceHintApi.reportDuration(
+            tPerformanceHintSession, actualFrameDurationNs);
+        if (result != 0) {
+            closePerformanceHintForCurrentThread();
+            // Avoid retrying a broken service session every frame.
+            tPerformanceHintAttempted = true;
+        }
+    }
+}
+
+struct MemoryPressureSample {
+    bool valid{};
+    bool pressure{};
+    bool psiAvailable{};
+    int availableMb{-1};
+};
+
+MemoryPressureSample sampleMemoryPressure() {
+    MemoryPressureSample sample;
+    char line[256]{};
+    bool hasSome = false;
+    double someAvg10 = 0.0;
+    double fullAvg10 = 0.0;
+
+    if (FILE *file = std::fopen("/proc/pressure/memory", "r")) {
+        while (std::fgets(line, sizeof(line), file)) {
+            if (std::strncmp(line, "some ", 5) == 0) {
+                const char *field = std::strstr(line, "avg10=");
+                if (field && std::sscanf(field, "avg10=%lf", &someAvg10) == 1) {
+                    hasSome = true;
+                }
+            } else if (std::strncmp(line, "full ", 5) == 0) {
+                const char *field = std::strstr(line, "avg10=");
+                if (field) std::sscanf(field, "avg10=%lf", &fullAvg10);
+            }
+        }
+        std::fclose(file);
+    }
+
+    if (hasSome) {
+        const bool wasPressured = gMemoryPressure.load(std::memory_order_relaxed);
+        sample.valid = true;
+        sample.psiAvailable = true;
+        sample.pressure = wasPressured
+            ? (someAvg10 >= 0.75 || fullAvg10 >= 0.10)
+            : (someAvg10 >= 2.00 || fullAvg10 >= 0.50);
+        return sample;
+    }
+
+    std::uint64_t availableKb = 0;
+    if (FILE *file = std::fopen("/proc/meminfo", "r")) {
+        while (std::fgets(line, sizeof(line), file)) {
+            if (std::strncmp(line, "MemAvailable:", 13) == 0) {
+                unsigned long long value = 0;
+                if (std::sscanf(line + 13, "%llu", &value) == 1) {
+                    availableKb = static_cast<std::uint64_t>(value);
+                }
+                break;
+            }
+        }
+        std::fclose(file);
+    }
+    if (availableKb > 0) {
+        sample.valid = true;
+        sample.availableMb = static_cast<int>(availableKb / 1024ULL);
+        const bool wasPressured = gMemoryPressure.load(std::memory_order_relaxed);
+        sample.pressure = wasPressured
+            ? (sample.availableMb < 1024)
+            : (sample.availableMb < 512);
+    }
+    return sample;
+}
 
 bool parseBool(std::string_view value) {
     return value == "true" || value == "1" || value == "on" || value == "yes" ||
@@ -284,8 +446,15 @@ void applyChunkLod(void *camera) {
         tTerrainOverrideRestore.farChunksDistance = nativeDistance;
         tTerrainOverrideRestore.restoreFarChunksDistance = true;
     }
-    const int chunks = std::clamp(
+    int chunks = std::clamp(
         gChunkLodStartChunks.load(std::memory_order_relaxed), 1, 22);
+    if (gAdaptiveGuardEnabled.load(std::memory_order_relaxed) &&
+        (gMemoryPressure.load(std::memory_order_relaxed) ||
+         gFrameSpikeGuard.load(std::memory_order_relaxed))) {
+        // Use Bedrock's native Low terrain LOD sooner while the device is under
+        // memory pressure or the render loop has repeated long frames.
+        chunks = std::min(chunks, 2);
+    }
     writeCameraFloat(camera, kCameraFarChunksDistanceOffset,
                      static_cast<float>(chunks) * kBlocksPerChunk);
 }
@@ -818,6 +987,11 @@ void onConfigChanged(std::string_view, std::string_view key,
         gTightFogEnabled.store(enabled, std::memory_order_relaxed);
     } else if (key == "tight_fog_start_chunks") {
         gTightFogStartChunks.store(std::clamp(parseChunkDistance(value, 6), 1, 22), std::memory_order_relaxed);
+    } else if (key == "adaptive_guard") {
+        gAdaptiveGuardEnabled.store(enabled, std::memory_order_relaxed);
+        if (!enabled) gFrameSpikeGuard.store(false, std::memory_order_relaxed);
+    } else if (key == "android_performance_hints") {
+        gPerformanceHintEnabled.store(enabled, std::memory_order_relaxed);
     } else if (key == "auto_optimize") {
         gAutoOptimize.store(enabled, std::memory_order_relaxed);
         if (enabled) applyAutomaticProfile();
@@ -895,6 +1069,26 @@ void refreshSettingsSchema() {
     addInfoNode(schema, "device_info", "automatic", "Detected device",
                 profile.summary());
 
+    const bool memoryMonitorReady = gMemoryMonitorReady.load(std::memory_order_acquire);
+    const bool memoryPressure = gMemoryPressure.load(std::memory_order_relaxed);
+    const int availableMemoryMb = gMemoryAvailableMb.load(std::memory_order_relaxed);
+    std::string resourceStatus = std::string("Memory monitor: ") +
+        (memoryMonitorReady ? (memoryPressure ? "pressure detected" : "no pressure") :
+                              "checking / unavailable");
+    if (availableMemoryMb >= 0) {
+        resourceStatus += " | MemAvailable: " + std::to_string(availableMemoryMb) + " MB";
+    } else if (memoryMonitorReady) {
+        resourceStatus += " | Source: PSI";
+    }
+    resourceStatus += " | Android performance hints: ";
+    resourceStatus += gPerformanceHintReady.load(std::memory_order_acquire)
+        ? "active on render thread"
+        : (gPerformanceHintApiReady.load(std::memory_order_acquire)
+            ? "API available; waiting for render thread"
+            : "not exposed by OS");
+    addInfoNode(schema, "resource_status", "automatic", "Runtime status",
+                resourceStatus);
+
     pl::modmenu::ConfigNodeV2 scanButton;
     scanButton.id = "scan_device";
     scanButton.key = "scan_device";
@@ -914,6 +1108,33 @@ void refreshSettingsSchema() {
     resetButton.type = pl::modmenu::ConfigControlTypeV2::Button;
     resetButton.actionValue = "reset";
     schema.node(std::move(resetButton));
+
+    pl::modmenu::ConfigNodeV2 adaptiveGuardNode;
+    adaptiveGuardNode.id = "adaptive_guard";
+    adaptiveGuardNode.key = "adaptive_guard";
+    adaptiveGuardNode.category = "automatic";
+    adaptiveGuardNode.title = "Adaptive stutter & memory guard";
+    adaptiveGuardNode.description = "Monitors Android memory-pressure PSI (or available RAM fallback) and repeated long frames. Temporarily switches terrain to Low LOD at 2 chunks, then restores your setting when stable.";
+    adaptiveGuardNode.type = pl::modmenu::ConfigControlTypeV2::Toggle;
+    adaptiveGuardNode.defaultValue = "true";
+    adaptiveGuardNode.currentValue = gAdaptiveGuardEnabled.load(std::memory_order_relaxed) ? "true" : "false";
+    adaptiveGuardNode.hasCurrentValue = true;
+    schema.node(std::move(adaptiveGuardNode));
+
+    pl::modmenu::ConfigNodeV2 performanceHintNode;
+    performanceHintNode.id = "android_performance_hints";
+    performanceHintNode.key = "android_performance_hints";
+    performanceHintNode.category = "automatic";
+    performanceHintNode.title = "Android render-thread performance hints";
+    performanceHintNode.description = "Uses Android PerformanceHintManager when available to target 120 Hz for the EGL present thread. Android chooses scheduling and cores; no CPU affinity or frequency lock is forced.";
+    performanceHintNode.type = pl::modmenu::ConfigControlTypeV2::Toggle;
+    performanceHintNode.defaultValue = "true";
+    performanceHintNode.currentValue = gPerformanceHintEnabled.load(std::memory_order_relaxed) ? "true" : "false";
+    performanceHintNode.hasCurrentValue = true;
+    schema.node(std::move(performanceHintNode));
+
+    addInfoNode(schema, "resource_guard_info", "automatic", "Resource guard",
+                "The RAM guard detects memory pressure and reduces terrain detail temporarily; it does not forcibly free Minecraft-owned allocations. Android performance hints are optional and are ignored safely when the OS API is unavailable.");
 
     const std::string overrideStatus =
         std::string("VSync: ") +
@@ -1061,7 +1282,7 @@ BedrockSodiumMod::BedrockSodiumMod()
     : mSelf(*ll::mod::NativeMod::current()) {}
 
 bool BedrockSodiumMod::load() {
-    mSelf.getLogger().info("Sodium+ 1.4.1 loaded for arm64-v8a / Minecraft 1.26.66");
+    mSelf.getLogger().info("Sodium+ 1.4.3 loaded for arm64-v8a / Minecraft 1.26.66");
     return true;
 }
 
@@ -1084,6 +1305,31 @@ bool BedrockSodiumMod::enable() {
     }
 
     const bool hooksReady = installHooks();
+    detail::resolvePerformanceHintApi();
+    if (!mMemoryMonitorThread.joinable()) {
+        mMemoryMonitorRunning.store(true, std::memory_order_release);
+        mMemoryMonitorThread = std::thread([this] {
+            while (mMemoryMonitorRunning.load(std::memory_order_acquire)) {
+                if (detail::gModuleEnabled.load(std::memory_order_relaxed) &&
+                    detail::gAdaptiveGuardEnabled.load(std::memory_order_relaxed)) {
+                    const auto sample = detail::sampleMemoryPressure();
+                    if (sample.valid) {
+                        detail::gMemoryPressure.store(sample.pressure, std::memory_order_relaxed);
+                        detail::gMemoryMonitorReady.store(true, std::memory_order_release);
+                        detail::gMemoryAvailableMb.store(sample.availableMb, std::memory_order_relaxed);
+                    } else {
+                        detail::gMemoryMonitorReady.store(false, std::memory_order_release);
+                    }
+                }
+                for (int i = 0; i < 10 &&
+                     mMemoryMonitorRunning.load(std::memory_order_acquire); ++i) {
+                    std::this_thread::sleep_for(std::chrono::milliseconds(200));
+                }
+            }
+        });
+    } else {
+        mMemoryMonitorRunning.store(true, std::memory_order_release);
+    }
     detail::applyAutomaticProfile();
     if (!hooksReady) {
         mSelf.getLogger().warn("EGL swap hook unavailable; FPS HUD and frame sampling will be unavailable");
@@ -1100,6 +1346,8 @@ bool BedrockSodiumMod::enable() {
 
 bool BedrockSodiumMod::disable() {
     detail::gModuleEnabled.store(false, std::memory_order_relaxed);
+    mMemoryMonitorRunning.store(false, std::memory_order_release);
+    if (mMemoryMonitorThread.joinable()) mMemoryMonitorThread.join();
     detail::gProgramBindCache.store(false, std::memory_order_relaxed);
     detail::gProgramBindCacheReady.store(false, std::memory_order_relaxed);
     detail::gTextureBindCache.store(false, std::memory_order_relaxed);
@@ -1356,14 +1604,50 @@ void BedrockSodiumMod::closeGraphicsLibraries() {
 }
 
 void BedrockSodiumMod::onPresent() {
-    if (!mModuleRegistered.load(std::memory_order_acquire) ||
-        !detail::gModuleEnabled.load(std::memory_order_relaxed) ||
-        !detail::gShowFps.load(std::memory_order_relaxed)) return;
+    if (!mModuleRegistered.load(std::memory_order_acquire)) return;
     using Clock = std::chrono::steady_clock;
     const auto now = Clock::now();
+    if (!detail::gModuleEnabled.load(std::memory_order_relaxed)) {
+        detail::updateAndroidPerformanceHint(0);
+        detail::gFrameSpikeGuard.store(false, std::memory_order_relaxed);
+        return;
+    }
     static thread_local auto sampleStart = now;
     static thread_local auto lastOverlay = Clock::time_point{};
+    static thread_local auto lastPresent = Clock::time_point{};
+    static thread_local auto spikeWindowStart = Clock::time_point{};
+    static thread_local auto spikeGuardUntil = Clock::time_point{};
     static thread_local std::uint32_t frameCount = 0;
+    static thread_local unsigned int spikeCount = 0;
+    std::int64_t frameDurationNs = 0;
+    if (lastPresent.time_since_epoch().count() != 0) {
+        frameDurationNs = std::chrono::duration_cast<std::chrono::nanoseconds>(
+            now - lastPresent).count();
+        if (frameDurationNs > 30'000'000) {
+            if (spikeWindowStart.time_since_epoch().count() == 0 ||
+                now - spikeWindowStart > std::chrono::seconds(2)) {
+                spikeWindowStart = now;
+                spikeCount = 0;
+            }
+            ++spikeCount;
+            if (spikeCount >= 2) {
+                spikeGuardUntil = now + std::chrono::seconds(5);
+                spikeCount = 0;
+                spikeWindowStart = Clock::time_point{};
+            }
+        } else if (spikeWindowStart.time_since_epoch().count() != 0 &&
+                   now - spikeWindowStart > std::chrono::seconds(2)) {
+            spikeCount = 0;
+            spikeWindowStart = Clock::time_point{};
+        }
+    }
+    lastPresent = now;
+    const bool spikeGuardActive =
+        spikeGuardUntil.time_since_epoch().count() != 0 && now < spikeGuardUntil;
+    detail::gFrameSpikeGuard.store(
+        detail::gAdaptiveGuardEnabled.load(std::memory_order_relaxed) && spikeGuardActive,
+        std::memory_order_relaxed);
+    detail::updateAndroidPerformanceHint(frameDurationNs);
     ++frameCount;
 
     const auto elapsed = now - sampleStart;
@@ -1380,6 +1664,7 @@ void BedrockSodiumMod::onPresent() {
         frameCount = 0;
     }
 
+    if (!detail::gShowFps.load(std::memory_order_relaxed)) return;
     if (lastOverlay.time_since_epoch().count() != 0 &&
         now - lastOverlay < std::chrono::milliseconds(250)) {
         return;

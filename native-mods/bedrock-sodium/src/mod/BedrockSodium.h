@@ -1,6 +1,7 @@
 #pragma once
 
 #include <atomic>
+#include <thread>
 
 #include <pl/Mod.hpp>
 #include <pl/memory/Hook.hpp>
@@ -53,6 +54,8 @@ private:
     pl::memory::HookHandle mRecalculateRenderDistanceHook;
 
     std::atomic<bool> mModuleRegistered{false};
+    std::atomic<bool> mMemoryMonitorRunning{false};
+    std::thread mMemoryMonitorThread;
 };
 
 } // namespace bedrock_sodium

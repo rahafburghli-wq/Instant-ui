@@ -1,4 +1,4 @@
-# Sodium+ 1.4.2 (ARM64 LeviPack)
+# Sodium+ 1.4.3 (ARM64 LeviPack)
 
 Native Bedrock/LeviLauncher performance mod with device-aware maximum-FPS profiles and editable manual settings.
 
@@ -29,8 +29,9 @@ These caches are experimental optimizations of redundant state-setting calls, no
 - Disable VSync.
 - Skip redundant GL program binds.
 - Skip redundant GL texture binds.
-- Entity and block-entity render-distance controls remain locked in 1.4.2. Volt's Chunk LOD and Tight Fog controls use separate native camera methods and do not depend on the old entity/block-entity callbacks.
 - VSync remains a manual on/off setting.
+- Android render-thread performance hints use the platform PerformanceHintManager API when available; the OS controls core placement and dynamic frequency decisions.
+- Adaptive stutter & memory guard monitors memory-pressure PSI (or MemAvailable fallback) and repeated long frames; on pressure it temporarily lowers native terrain LOD to 2 chunks, then restores the selected LOD.
 - Automatic optimization and a reset button to clear manual overrides.
 
 Manual values take priority over subsequent scans until Reset manual overrides is pressed.
@@ -48,7 +49,7 @@ Instant UI overrides Bedrock's standard UI transition timing variables and loadi
 
 ## Limits
 
-Sodium+ does not overclock CPU/GPU, change Android's governor, or bypass thermal limits. Chunk LOD changes only the engine's high/low terrain detail cutoff; Tight Fog changes only the native terrain distance-fog planes. Neither changes terrain chunk loading, server simulation distance, entity visibility or block-entity visibility. VSync-off mode may increase heat, battery drain and tearing. The native terrain hooks require an in-game Bedrock 1.26.66 test; compilation is not proof of runtime stability.
+Sodium+ does not overclock CPU/GPU, change Android's governor, force CPU affinity, or bypass thermal limits. The RAM guard does not forcibly free Minecraft-owned allocations. Chunk LOD changes only the engine's high/low terrain detail cutoff; Tight Fog changes only the native terrain distance-fog planes. Neither changes terrain chunk loading, server simulation distance, entity visibility or block-entity visibility. VSync-off mode may increase heat, battery drain and tearing. The Android PerformanceHintManager path only targets the EGL present thread and is skipped when the OS API is missing. Memory-pressure monitoring samples PSI or MemAvailable from a background worker; it does not try to flush Android caches. The adaptive terrain hooks require an in-game Bedrock 1.26.66 test; compilation is not proof of runtime stability.
 
 No absolute function addresses, shader/material asset replacements, server packet hooks, movement edits or gameplay automation are used. Camera fields are read using the Bedrock 1.26.6X LeviLamina SDK layout.
 
@@ -59,12 +60,12 @@ No absolute function addresses, shader/material asset replacements, server packe
 - LeviLauncher Android native preloader
 - Android NDK 28.2.13676358 (r28c)
 
-GitHub Actions builds sodium-plus-1.4.2-arm64-v8a.levipack.
+GitHub Actions builds sodium-plus-1.4.3-arm64-v8a.levipack.
 
 ## Install and test
 
 1. Remove older Sodium+ versions from LeviLauncher.
-2. Import sodium-plus-1.4.2-arm64-v8a.levipack.
+2. Import sodium-plus-1.4.3-arm64-v8a.levipack.
 3. Enable Sodium+ and check the detected tier in its Automatic optimization category.
 4. Test identical world and render settings before/after; compare average FPS and frame-time, not only peak FPS.
 5. If texture issues appear, disable Skip redundant GL texture binds; if program/shader issues appear, disable Skip redundant GL program binds.
