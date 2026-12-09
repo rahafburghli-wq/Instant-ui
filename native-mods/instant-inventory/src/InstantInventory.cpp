@@ -275,7 +275,7 @@ void containerOpenDispatcherDetour(void* dispatcher, const void* source,
         return;
     }
 
-    original(self, source, packet);
+    original(dispatcher, source, callback, packet);
 }
 
 void containerCloseDispatcherDetour(void* dispatcher, const void* source,
