@@ -436,7 +436,7 @@ InstantInventoryMod::InstantInventoryMod()
 
 bool InstantInventoryMod::load() {
     mSelf.getLogger().info(
-        "Instant Inventory 0.1.0 loaded for ARM64 / Minecraft Bedrock 1.26.66");
+        "Instant Inventory 0.1.1 loaded for ARM64 / Minecraft Bedrock 1.26.66");
     return true;
 }
 
@@ -606,7 +606,7 @@ bool InstantInventoryMod::tryInstallGameHooks() {
 
     mGameHooksInstalled.store(true, std::memory_order_release);
     mSelf.getLogger().info(
-        "Instant Inventory hooks installed through NetworkSystem::send and Bedrock packet dispatchers");
+        "Instant Inventory hooks installed for local Loopback and remote NetworkSystem paths");
     return true;
 }
 
