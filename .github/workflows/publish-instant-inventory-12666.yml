@@ -51,6 +51,14 @@ jobs:
               assert native[:4] == bytes([127]) + b"ELF"
           PY
 
+      - name: Re-upload verified LeviPack for the release job
+        uses: actions/upload-artifact@v4
+        with:
+          name: Instant-Inventory-0.1.4-Bedrock-1.26.66-arm64-v8a
+          path: release-assets/instant-inventory-0.1.4-arm64-v8a.levipack
+          if-no-files-found: error
+          retention-days: 7
+
   publish:
     name: Update the existing Bedrock 1.26.66 release
     runs-on: ubuntu-latest
