@@ -33,7 +33,7 @@ private:
     void* mGameLibrary{};
 
     pl::memory::HookHandle mSwapBuffersHook;
-    pl::memory::HookHandle mSendToServerHook;
+    pl::memory::HookHandle mNetworkSystemSendHook;
     pl::memory::HookHandle mStartGameHandlerHook;
     pl::memory::HookHandle mContainerOpenHandlerHook;
     pl::memory::HookHandle mContainerCloseHandlerHook;
