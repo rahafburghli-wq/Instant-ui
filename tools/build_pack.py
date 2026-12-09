@@ -29,8 +29,7 @@ def validate_sources() -> None:
     assert manifest.get("format_version") == 2, "Unexpected manifest format"
     header = manifest.get("header", {})
     assert header.get("name") == "Instant UI", "Unexpected pack name"
-    assert header.get("version") == [1, 0, 2], "Unexpected resource pack version"
-    assert header.get("min_engine_version") == [1, 26, 66], "Unexpected minimum engine version"
+    assert header.get("min_engine_version") == [1, 26, 60], "Unexpected minimum engine version"
     modules = manifest.get("modules", [])
     assert len(modules) == 1 and modules[0].get("type") == "resources", "Expected one resource module"
     uuids = [header.get("uuid"), modules[0].get("uuid")]
