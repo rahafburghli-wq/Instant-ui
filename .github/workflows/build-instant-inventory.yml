@@ -1,0 +1,100 @@
+name: Build Instant Inventory ARM64 LeviPack
+
+on:
+  push:
+    branches: [instant-inventory-12666-test]
+    paths:
+      - "native-mods/instant-inventory/**"
+      - ".github/workflows/build-instant-inventory.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  ANDROID_PLATFORM: android-28
+  ANDROID_NDK_VERSION: 28.2.13676358
+  PRELOADER_COMMIT: cc08b40a31471d3e2dedb267f5f17b28da2b0604
+
+jobs:
+  build:
+    name: Build and verify Instant Inventory
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Instant UI project
+        uses: actions/checkout@v4
+        with:
+          ref: instant-inventory-12666-test
+
+      - name: Checkout LeviLauncher Android preloader
+        uses: actions/checkout@v4
+        with:
+          repository: LiteLDev/preloader-android
+          ref: ${{ env.PRELOADER_COMMIT }}
+          path: native-mods/instant-inventory/third_party/preloader
+
+      - name: Set up Android command-line tools
+        uses: android-actions/setup-android@v4
+
+      - name: Install Android SDK packages
+        shell: bash
+        run: |
+          set -euo pipefail
+          sdkmanager "platform-tools" "platforms;android-28" "cmake;3.22.1" "ndk;28.2.13676358"
+          sudo apt-get update
+          sudo apt-get install -y ninja-build
+
+      - name: Configure ARM64 build
+        shell: bash
+        run: |
+          set -euo pipefail
+          export ANDROID_NDK_HOME="${ANDROID_HOME}/ndk/${ANDROID_NDK_VERSION}"
+          cmake -S native-mods/instant-inventory -B build/instant-inventory-arm64 -G Ninja \
+            -DCMAKE_TOOLCHAIN_FILE="${ANDROID_NDK_HOME}/build/cmake/android.toolchain.cmake" \
+            -DANDROID_ABI=arm64-v8a \
+            -DANDROID_PLATFORM="${ANDROID_PLATFORM}" \
+            -DANDROID_STL=c++_shared \
+            -DPRELOADER_ANDROID_ROOT="${GITHUB_WORKSPACE}/native-mods/instant-inventory/third_party/preloader" \
+            -DCMAKE_BUILD_TYPE=Release
+
+      - name: Build and package
+        run: cmake --build build/instant-inventory-arm64 --target levi_package --parallel 2
+
+      - name: Verify native library and LeviPack
+        shell: bash
+        run: |
+          set -euo pipefail
+          SO="build/instant-inventory-arm64/out/arm64-v8a/libinstant_inventory.so"
+          PACK="build/instant-inventory-arm64/instant-inventory-0.1.0-arm64-v8a.levipack"
+          test -s "$SO"
+          test -s "$PACK"
+          readelf -h "$SO" | tee /tmp/instant-inventory-elf.txt
+          grep -q "Class:.*ELF64" /tmp/instant-inventory-elf.txt
+          grep -q "Machine:.*AArch64" /tmp/instant-inventory-elf.txt
+          readelf -Ws "$SO" | grep -q "PLGetModRegistration"
+          unzip -t "$PACK"
+          python - "$PACK" <<'PY'
+          import json, sys, zipfile
+          path = sys.argv[1]
+          expected = {
+              "instant_inventory/manifest.json",
+              "instant_inventory/libinstant_inventory.so",
+          }
+          with zipfile.ZipFile(path) as archive:
+              names = {name for name in archive.namelist() if not name.endswith("/")}
+              assert names == expected, f"Unexpected LeviPack entries: {sorted(names)}"
+              manifest = json.loads(archive.read("instant_inventory/manifest.json"))
+              assert manifest["type"] == "preload-native"
+              assert manifest["name"] == "Instant Inventory"
+              assert manifest["entry"] == "libinstant_inventory.so"
+              assert manifest["version"] == "0.1.0"
+              assert manifest["minecraft_versions"] == ["1.26.66*"]
+          PY
+
+      - name: Upload LeviPack artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Instant-Inventory-0.1.0-Bedrock-1.26.66-arm64-v8a
+          path: build/instant-inventory-arm64/instant-inventory-0.1.0-arm64-v8a.levipack
+          if-no-files-found: error
+          retention-days: 7
