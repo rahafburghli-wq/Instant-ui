@@ -21,6 +21,7 @@
 
 #include <pl/ModMenu.hpp>
 #include <pl/memory/Hook.hpp>
+#include <pl/memory/Vtable.hpp>
 
 namespace bedrock_sodium {
 namespace detail {
@@ -41,12 +42,36 @@ using GlBindVertexArrayFn = void (*)(GLuint);
 using GlDeleteVertexArraysFn = void (*)(GLsizei, const GLuint *);
 using GlBindFramebufferFn = void (*)(GLenum, GLuint);
 using GlDeleteFramebuffersFn = void (*)(GLsizei, const GLuint *);
+using LevelRendererPlayerSetupFogFn = void (*)(void *, void *, float);
+using LevelRendererPlayerRecalculateRenderDistanceFn = void (*)(void *, float);
 
+struct FogDistanceSettingLayout {
+    std::byte color[16];
+    float start;
+    float end;
+    std::int32_t type;
+};
+static_assert(offsetof(FogDistanceSettingLayout, start) == 0x10);
+static_assert(offsetof(FogDistanceSettingLayout, end) == 0x14);
+static_assert(offsetof(FogDistanceSettingLayout, type) == 0x18);
+static_assert(sizeof(FogDistanceSettingLayout) == 0x1C);
 
+// Bedrock 1.26.6X LeviLamina SDK: LevelRendererCamera.h and
+// FogDistanceSetting.h (LeviLamina commit 9a5a19c926acf78118e0bb93c5e02276d64f114b).
+// LevelRendererPlayer inherits LevelRendererCamera at offset zero. Offsets below
+// follow the SDK TypedStorage field layout, not the old Volt binary.
+constexpr std::size_t kCameraCurrentDistanceFogOffset = 0x3F4;
+constexpr std::size_t kCameraUnderwaterOffset = 0x4A0;
+constexpr std::size_t kCameraUnderLavaOffset = 0x4A1;
+constexpr std::size_t kCameraUnderPowderSnowOffset = 0x4A2;
+constexpr std::size_t kCameraFarChunksDistanceOffset = 0x5A4;
+constexpr std::size_t kCameraRenderDistanceOffset = 0x5A8;
+constexpr std::size_t kLevelRendererPlayerSetupFogVtableSlot = 20;
+constexpr std::size_t kLevelRendererPlayerRecalculateRenderDistanceVtableSlot = 22;
+constexpr std::int32_t kFogDistanceTypeRender = 1;
+constexpr float kBlocksPerChunk = 16.0f;
+constexpr float kTightFogFadeChunks = 2.0f;
 
-// The actor-render signature is scanned in the executable libminecraftpe.so mapping.
-// The target is accepted only when the pattern has exactly one match. Context layout
-// and vtable shape remain version-sensitive and must be confirmed in the target game.
 
 
 constexpr std::string_view ModuleId = "bedrock_sodium.main";
@@ -69,6 +94,12 @@ std::atomic<int> gEntityRenderDistanceChunks{8};
 std::atomic<int> gBlockEntityRenderDistanceChunks{8};
 std::atomic<bool> gEntityRenderDistanceHookReady{false};
 std::atomic<bool> gBlockEntityRenderDistanceHookReady{false};
+std::atomic<bool> gChunkLodEnabled{true};
+std::atomic<int> gChunkLodStartChunks{6};
+std::atomic<bool> gTightFogEnabled{false};
+std::atomic<int> gTightFogStartChunks{6};
+std::atomic<bool> gTerrainLodHookReady{false};
+std::atomic<bool> gTerrainFogHookReady{false};
 std::atomic<bool> gAutoOptimize{true};
 std::atomic<bool> gManualVsyncOverride{false};
 std::atomic<bool> gManualCacheOverride{false};
@@ -103,6 +134,8 @@ void *gOriginalBindVertexArray{};
 void *gOriginalDeleteVertexArrays{};
 void *gOriginalBindFramebuffer{};
 void *gOriginalDeleteFramebuffers{};
+void *gOriginalSetupFog{};
+void *gOriginalRecalculateRenderDistance{};
 
 struct ProgramCache {
     EGLContext context{EGL_NO_CONTEXT};
@@ -177,10 +210,157 @@ void *findSymbol(void *primary, void *fallback, const char *name) {
     return symbol;
 }
 
-// Entity and block-entity renderer hooks are deliberately disabled in this
-// stability release. The prior build used unverified camera/object offsets and
-// caused crashes when entering a world. Keep both controls locked until a
-// build-matched renderer interface is verified.
+struct TerrainOverrideRestore {
+    void *camera{};
+    float farChunksDistance{};
+    float fogStart{};
+    float fogEnd{};
+    bool restoreFarChunksDistance{};
+    bool restoreFog{};
+};
+thread_local TerrainOverrideRestore tTerrainOverrideRestore;
+
+bool cameraPointerValid(void *camera) {
+    return camera && reinterpret_cast<std::uintptr_t>(camera) >= 0x10000U;
+}
+bool readCameraFloat(void *camera, std::size_t offset, float &value) {
+    if (!cameraPointerValid(camera)) return false;
+    const auto *bytes = static_cast<const std::byte *>(camera);
+    std::memcpy(&value, bytes + offset, sizeof(value));
+    return std::isfinite(value);
+}
+bool writeCameraFloat(void *camera, std::size_t offset, float value) {
+    if (!cameraPointerValid(camera) || !std::isfinite(value)) return false;
+    auto *bytes = static_cast<std::byte *>(camera);
+    std::memcpy(bytes + offset, &value, sizeof(value));
+    return true;
+}
+bool readCameraByte(void *camera, std::size_t offset, std::uint8_t &value) {
+    if (!cameraPointerValid(camera)) return false;
+    const auto *bytes = static_cast<const std::byte *>(camera);
+    std::memcpy(&value, bytes + offset, sizeof(value));
+    return true;
+}
+bool readCameraInt32(void *camera, std::size_t offset, std::int32_t &value) {
+    if (!cameraPointerValid(camera)) return false;
+    const auto *bytes = static_cast<const std::byte *>(camera);
+    std::memcpy(&value, bytes + offset, sizeof(value));
+    return true;
+}
+void restoreTerrainOverrides(void *camera) {
+    if (!tTerrainOverrideRestore.camera) return;
+    if (tTerrainOverrideRestore.camera != camera || !cameraPointerValid(camera)) {
+        // A replaced/detached world camera must never be dereferenced.
+        tTerrainOverrideRestore = {};
+        return;
+    }
+    if (tTerrainOverrideRestore.restoreFarChunksDistance) {
+        writeCameraFloat(camera, kCameraFarChunksDistanceOffset,
+                         tTerrainOverrideRestore.farChunksDistance);
+    }
+    if (tTerrainOverrideRestore.restoreFog) {
+        const std::size_t fog = kCameraCurrentDistanceFogOffset;
+        writeCameraFloat(camera, fog + offsetof(FogDistanceSettingLayout, start),
+                         tTerrainOverrideRestore.fogStart);
+        writeCameraFloat(camera, fog + offsetof(FogDistanceSettingLayout, end),
+                         tTerrainOverrideRestore.fogEnd);
+    }
+    tTerrainOverrideRestore = {};
+}
+bool beginTerrainOverride(void *camera) {
+    if (!cameraPointerValid(camera)) return false;
+    if (!tTerrainOverrideRestore.camera) {
+        tTerrainOverrideRestore.camera = camera;
+        return true;
+    }
+    return tTerrainOverrideRestore.camera == camera;
+}
+void applyChunkLod(void *camera) {
+    if (!gTerrainLodHookReady.load(std::memory_order_acquire) ||
+        !gChunkLodEnabled.load(std::memory_order_relaxed) ||
+        !beginTerrainOverride(camera)) return;
+
+    float nativeDistance = 0.0f;
+    if (!readCameraFloat(camera, kCameraFarChunksDistanceOffset, nativeDistance) ||
+        nativeDistance < 0.0f) return;
+
+    if (!tTerrainOverrideRestore.restoreFarChunksDistance) {
+        tTerrainOverrideRestore.farChunksDistance = nativeDistance;
+        tTerrainOverrideRestore.restoreFarChunksDistance = true;
+    }
+    const int chunks = std::clamp(
+        gChunkLodStartChunks.load(std::memory_order_relaxed), 1, 22);
+    writeCameraFloat(camera, kCameraFarChunksDistanceOffset,
+                     static_cast<float>(chunks) * kBlocksPerChunk);
+}
+void applyTightFog(void *camera) {
+    if (!gTerrainFogHookReady.load(std::memory_order_acquire) ||
+        !gChunkLodEnabled.load(std::memory_order_relaxed) ||
+        !gTightFogEnabled.load(std::memory_order_relaxed) ||
+        !beginTerrainOverride(camera)) return;
+
+    std::uint8_t underwater = 0, underLava = 0, underPowderSnow = 0;
+    if (!readCameraByte(camera, kCameraUnderwaterOffset, underwater) ||
+        !readCameraByte(camera, kCameraUnderLavaOffset, underLava) ||
+        !readCameraByte(camera, kCameraUnderPowderSnowOffset, underPowderSnow) ||
+        underwater || underLava || underPowderSnow) return;
+
+    const std::size_t fog = kCameraCurrentDistanceFogOffset;
+    float nativeStart = 0.0f, nativeEnd = 0.0f;
+    std::int32_t fogType = 0;
+    if (!readCameraFloat(camera, fog + offsetof(FogDistanceSettingLayout, start), nativeStart) ||
+        !readCameraFloat(camera, fog + offsetof(FogDistanceSettingLayout, end), nativeEnd) ||
+        !readCameraInt32(camera, fog + offsetof(FogDistanceSettingLayout, type), fogType)) return;
+
+    const int startChunks = std::clamp(
+        gTightFogStartChunks.load(std::memory_order_relaxed), 1, 22);
+    const float startBlocks = static_cast<float>(startChunks) * kBlocksPerChunk;
+    const float endBlocks = startBlocks + kTightFogFadeChunks * kBlocksPerChunk;
+    float desiredStart = startBlocks;
+    float desiredEnd = endBlocks;
+
+    if (fogType == kFogDistanceTypeRender) {
+        float renderDistance = 0.0f;
+        if (!readCameraFloat(camera, kCameraRenderDistanceOffset, renderDistance) ||
+            renderDistance <= 0.0f) return;
+        desiredStart /= renderDistance;
+        desiredEnd /= renderDistance;
+    } else if (fogType != 0) {
+        return; // Unknown future fog distance mode: preserve vanilla.
+    }
+
+    if (!std::isfinite(desiredStart) || !std::isfinite(desiredEnd) ||
+        desiredEnd <= desiredStart) return;
+
+    if (!tTerrainOverrideRestore.restoreFog) {
+        tTerrainOverrideRestore.fogStart = nativeStart;
+        tTerrainOverrideRestore.fogEnd = nativeEnd;
+        tTerrainOverrideRestore.restoreFog = true;
+    }
+    writeCameraFloat(camera, fog + offsetof(FogDistanceSettingLayout, start), desiredStart);
+    writeCameraFloat(camera, fog + offsetof(FogDistanceSettingLayout, end), desiredEnd);
+}
+void levelRendererPlayerSetupFogDetour(void *camera, void *screenContext,
+                                       float skyIntensityOverride) {
+    const auto original = functionFrom<LevelRendererPlayerSetupFogFn>(gOriginalSetupFog);
+    if (!original) return;
+    restoreTerrainOverrides(camera);
+    original(camera, screenContext, skyIntensityOverride);
+    if (!gModuleEnabled.load(std::memory_order_relaxed)) return;
+    applyChunkLod(camera);
+    applyTightFog(camera);
+}
+void levelRendererPlayerRecalculateRenderDistanceDetour(void *camera,
+                                                        float renderDistanceScalar) {
+    const auto original = functionFrom<LevelRendererPlayerRecalculateRenderDistanceFn>(
+        gOriginalRecalculateRenderDistance);
+    if (!original) return;
+    restoreTerrainOverrides(camera);
+    original(camera, renderDistanceScalar);
+    if (!gModuleEnabled.load(std::memory_order_relaxed)) return;
+    applyChunkLod(camera);
+}
+
 EGLBoolean swapBuffersDetour(EGLDisplay display, EGLSurface surface) {
     const auto original = functionFrom<EglSwapBuffersFn>(gOriginalSwapBuffers);
     if (!original) return EGL_FALSE;
@@ -643,6 +823,14 @@ void onConfigChanged(std::string_view, std::string_view key,
         gEntityRenderDistanceChunks.store(parseChunkDistance(value, 8), std::memory_order_relaxed);
     } else if (key == "block_entity_render_distance_chunks") {
         gBlockEntityRenderDistanceChunks.store(parseChunkDistance(value, 8), std::memory_order_relaxed);
+    } else if (key == "chunk_lod_enabled") {
+        gChunkLodEnabled.store(enabled, std::memory_order_relaxed);
+    } else if (key == "chunk_lod_start_chunks") {
+        gChunkLodStartChunks.store(std::clamp(parseChunkDistance(value, 6), 1, 22), std::memory_order_relaxed);
+    } else if (key == "tight_fog_enabled") {
+        gTightFogEnabled.store(enabled, std::memory_order_relaxed);
+    } else if (key == "tight_fog_start_chunks") {
+        gTightFogStartChunks.store(std::clamp(parseChunkDistance(value, 6), 1, 22), std::memory_order_relaxed);
     } else if (key == "auto_optimize") {
         gAutoOptimize.store(enabled, std::memory_order_relaxed);
         if (enabled) applyAutomaticProfile();
@@ -703,6 +891,8 @@ void refreshSettingsSchema() {
                     "Manual changes override the matching automatic setting until reset.")
           .category("render_distance", "Render distance",
                     "Set independent in-game render limits for entities and block entities.")
+          .category("terrain", "Terrain optimization",
+                    "Native terrain LOD and distance-fog controls, without replacing shader or material assets.")
           .defaultCategory("automatic");
 
     pl::modmenu::ConfigNodeV2 autoNode;
@@ -818,6 +1008,75 @@ void refreshSettingsSchema() {
     addInfoNode(schema, "render_distance_status", "render_distance", "Renderer hook status",
                 "Entity renderer: disabled for stability | Block entity renderer: disabled for stability");
 
+    const bool terrainLodReady = gTerrainLodHookReady.load(std::memory_order_acquire);
+    const bool terrainFogReady = gTerrainFogHookReady.load(std::memory_order_acquire);
+    const bool chunkLodEnabled = gChunkLodEnabled.load(std::memory_order_relaxed);
+
+    pl::modmenu::ConfigNodeV2 chunkLodToggle;
+    chunkLodToggle.id = "chunk_lod_enabled";
+    chunkLodToggle.key = "chunk_lod_enabled";
+    chunkLodToggle.category = "terrain";
+    chunkLodToggle.title = "Chunk LOD";
+    chunkLodToggle.description = "Use Bedrock's native low-detail terrain LOD beyond the selected horizontal distance.";
+    chunkLodToggle.type = pl::modmenu::ConfigControlTypeV2::Toggle;
+    chunkLodToggle.defaultValue = "true";
+    chunkLodToggle.currentValue = chunkLodEnabled ? "true" : "false";
+    chunkLodToggle.hasCurrentValue = true;
+    chunkLodToggle.disabled = !terrainLodReady;
+    schema.node(std::move(chunkLodToggle));
+
+    pl::modmenu::ConfigNodeV2 chunkLodStart;
+    chunkLodStart.id = "chunk_lod_start_chunks";
+    chunkLodStart.key = "chunk_lod_start_chunks";
+    chunkLodStart.category = "terrain";
+    chunkLodStart.title = "Chunk LOD start";
+    chunkLodStart.description = "Switch to the engine's Low terrain LOD after this camera distance.";
+    chunkLodStart.type = pl::modmenu::ConfigControlTypeV2::SliderInt;
+    chunkLodStart.defaultValue = "6";
+    chunkLodStart.currentValue = std::to_string(gChunkLodStartChunks.load(std::memory_order_relaxed));
+    chunkLodStart.hasCurrentValue = true;
+    chunkLodStart.minValue = "1";
+    chunkLodStart.maxValue = "22";
+    chunkLodStart.step = "1";
+    chunkLodStart.unit = "chunks";
+    chunkLodStart.disabled = !terrainLodReady;
+    schema.node(std::move(chunkLodStart));
+
+    pl::modmenu::ConfigNodeV2 tightFogToggle;
+    tightFogToggle.id = "tight_fog_enabled";
+    tightFogToggle.key = "tight_fog_enabled";
+    tightFogToggle.category = "terrain";
+    tightFogToggle.title = "Tight Fog";
+    tightFogToggle.description = "Terrain distance fog only; fixed two-chunk fade. Requires Chunk LOD and leaves water, lava and powder-snow fog native.";
+    tightFogToggle.type = pl::modmenu::ConfigControlTypeV2::Toggle;
+    tightFogToggle.defaultValue = "false";
+    tightFogToggle.currentValue = gTightFogEnabled.load(std::memory_order_relaxed) ? "true" : "false";
+    tightFogToggle.hasCurrentValue = true;
+    tightFogToggle.disabled = !terrainFogReady || !chunkLodEnabled;
+    schema.node(std::move(tightFogToggle));
+
+    pl::modmenu::ConfigNodeV2 tightFogStart;
+    tightFogStart.id = "tight_fog_start_chunks";
+    tightFogStart.key = "tight_fog_start_chunks";
+    tightFogStart.category = "terrain";
+    tightFogStart.title = "Tight Fog start";
+    tightFogStart.description = "Start terrain fog at this camera distance. The fade always spans two chunks.";
+    tightFogStart.type = pl::modmenu::ConfigControlTypeV2::SliderInt;
+    tightFogStart.defaultValue = "6";
+    tightFogStart.currentValue = std::to_string(gTightFogStartChunks.load(std::memory_order_relaxed));
+    tightFogStart.hasCurrentValue = true;
+    tightFogStart.minValue = "1";
+    tightFogStart.maxValue = "22";
+    tightFogStart.step = "1";
+    tightFogStart.unit = "chunks";
+    tightFogStart.disabled = !terrainFogReady || !chunkLodEnabled;
+    schema.node(std::move(tightFogStart));
+
+    addInfoNode(schema, "terrain_hook_status", "terrain", "Native terrain hook status",
+                std::string("Chunk LOD: ") + (terrainLodReady ? "ready" : "unavailable") +
+                " | Tight Fog: " + (terrainFogReady ? "ready" : "unavailable") +
+                " | Legacy custom material/shader injection: not used");
+
     pl::modmenu::ConfigNodeV2 cacheNode;
     cacheNode.id = "program_bind_cache";
     cacheNode.key = "program_bind_cache";
@@ -896,7 +1155,7 @@ BedrockSodiumMod::BedrockSodiumMod()
     : mSelf(*ll::mod::NativeMod::current()) {}
 
 bool BedrockSodiumMod::load() {
-    mSelf.getLogger().info("Sodium+ 1.3.7 loaded for arm64-v8a / Minecraft 1.26.66");
+    mSelf.getLogger().info("Sodium+ 1.4.0 loaded for arm64-v8a / Minecraft 1.26.66");
     return true;
 }
 
@@ -947,6 +1206,8 @@ bool BedrockSodiumMod::disable() {
     detail::gFramebufferBindCacheReady.store(false, std::memory_order_relaxed);
     detail::gEntityRenderDistanceHookReady.store(false, std::memory_order_relaxed);
     detail::gBlockEntityRenderDistanceHookReady.store(false, std::memory_order_relaxed);
+    detail::gTerrainLodHookReady.store(false, std::memory_order_relaxed);
+    detail::gTerrainFogHookReady.store(false, std::memory_order_relaxed);
     detail::invalidateGlStateCaches();
     detail::gMod.store(nullptr, std::memory_order_release);
 
@@ -1088,12 +1349,55 @@ bool BedrockSodiumMod::installHooks() {
             deleteFramebuffers, reinterpret_cast<void *>(&detail::deleteFramebuffersDetour),
             &detail::gOriginalDeleteFramebuffers);
     }
-    // Do not install entity or block-entity renderer hooks in this stability
-    // release. The previous callback path depended on unverified internal
-    // layouts and caused world-entry crashes on the user's Bedrock build.
+    // Do not inject Volt's old RenderChunk material or shader assets. Resolve
+    // native LevelRendererPlayer methods via RTTI-backed primary-vtable entries.
+    const auto setupFogAddress = pl::memory::resolveVtableFunction(
+        "19LevelRendererPlayer",
+        detail::kLevelRendererPlayerSetupFogVtableSlot,
+        "libminecraftpe.so");
+    if (setupFogAddress != 0) {
+        mSetupFogHook = pl::memory::HookHandle(
+            reinterpret_cast<void *>(setupFogAddress),
+            reinterpret_cast<void *>(&detail::levelRendererPlayerSetupFogDetour),
+            &detail::gOriginalSetupFog);
+    }
+
+    const auto recalculateDistanceAddress = pl::memory::resolveVtableFunction(
+        "19LevelRendererPlayer",
+        detail::kLevelRendererPlayerRecalculateRenderDistanceVtableSlot,
+        "libminecraftpe.so");
+    if (recalculateDistanceAddress != 0) {
+        mRecalculateRenderDistanceHook = pl::memory::HookHandle(
+            reinterpret_cast<void *>(recalculateDistanceAddress),
+            reinterpret_cast<void *>(&detail::levelRendererPlayerRecalculateRenderDistanceDetour),
+            &detail::gOriginalRecalculateRenderDistance);
+    }
+
+    const bool setupFogReady = mSetupFogHook.installed();
+    const bool recalculateDistanceReady = mRecalculateRenderDistanceHook.installed();
+    const bool terrainLodReady = setupFogReady || recalculateDistanceReady;
+    detail::gTerrainFogHookReady.store(setupFogReady, std::memory_order_release);
+    detail::gTerrainLodHookReady.store(terrainLodReady, std::memory_order_release);
+
+    if (setupFogReady) {
+        mSelf.getLogger().info(
+            "Tight Fog ready: LevelRendererPlayer::setupFog (RTTI primary-vtable slot {})",
+            detail::kLevelRendererPlayerSetupFogVtableSlot);
+    } else {
+        mSelf.getLogger().warn(
+            "Tight Fog unavailable: LevelRendererPlayer::setupFog did not resolve/install");
+    }
+    if (terrainLodReady) {
+        mSelf.getLogger().info(
+            "Chunk LOD ready: native mFarChunksDistance override (setupFog={}, recalculateRenderDistance={})",
+            setupFogReady, recalculateDistanceReady);
+    } else {
+        mSelf.getLogger().warn(
+            "Chunk LOD unavailable: neither native camera hook resolved/installed");
+    }
+
     detail::gEntityRenderDistanceHookReady.store(false, std::memory_order_release);
     detail::gBlockEntityRenderDistanceHookReady.store(false, std::memory_order_release);
-    mSelf.getLogger().warn("Entity and block-entity render-distance hooks disabled for stability");
 
     const bool contextHooksReady = mMakeCurrentHook.installed() && mDestroyContextHook.installed();
     const bool programCacheHooksReady = contextHooksReady && mUseProgramHook.installed() &&
@@ -1136,6 +1440,8 @@ void BedrockSodiumMod::removeHooks() {
     mDeleteVertexArraysHook.reset();
     mBindFramebufferHook.reset();
     mDeleteFramebuffersHook.reset();
+    mRecalculateRenderDistanceHook.reset();
+    mSetupFogHook.reset();
 
     detail::gOriginalSwapBuffers = nullptr;
     detail::gOriginalSwapInterval = nullptr;
@@ -1153,8 +1459,12 @@ void BedrockSodiumMod::removeHooks() {
     detail::gOriginalDeleteVertexArrays = nullptr;
     detail::gOriginalBindFramebuffer = nullptr;
     detail::gOriginalDeleteFramebuffers = nullptr;
+    detail::gOriginalSetupFog = nullptr;
+    detail::gOriginalRecalculateRenderDistance = nullptr;
     detail::gEntityRenderDistanceHookReady.store(false, std::memory_order_release);
     detail::gBlockEntityRenderDistanceHookReady.store(false, std::memory_order_release);
+    detail::gTerrainLodHookReady.store(false, std::memory_order_release);
+    detail::gTerrainFogHookReady.store(false, std::memory_order_release);
     detail::gProgramBindCacheReady.store(false, std::memory_order_release);
     detail::gTextureBindCacheReady.store(false, std::memory_order_release);
     detail::gBufferBindCacheReady.store(false, std::memory_order_release);

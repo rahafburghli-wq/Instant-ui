@@ -1,4 +1,4 @@
-# Sodium+ 1.3.7 (ARM64 LeviPack)
+# Sodium+ 1.4.0 (ARM64 LeviPack)
 
 Native Bedrock/LeviLauncher performance mod with device-aware maximum-FPS profiles and editable manual settings.
 
@@ -33,11 +33,18 @@ These caches are experimental optimizations of redundant state-setting calls, no
 - Skip redundant GL program binds.
 - Skip redundant GL texture binds.
 - Skip redundant GL array-buffer, vertex-array and framebuffer binds.
-- Entity and block-entity render-distance settings are shown but disabled in 1.3.7 for world-entry stability; do not enable renderer callbacks until the game-build camera/object layout is verified.
+- Entity and block-entity render-distance controls remain locked in 1.4.0. Volt's Chunk LOD and Tight Fog controls use separate native camera methods and do not depend on the old entity/block-entity callbacks.
 - VSync remains a manual on/off setting.
 - Automatic optimization and a reset button to clear manual overrides.
 
 Manual values take priority over subsequent scans until Reset manual overrides is pressed.
+
+## Terrain optimization port (Volt-style)
+
+- **Chunk LOD**: 1–22 chunk start distance. Sodium+ converts the selected distance to blocks and writes the native camera's mFarChunksDistance; Bedrock then chooses its built-in TerrainLayerLOD::Low path beyond that distance. This does not inject Volt's old RenderChunk.material.bin or replace renderer shaders.
+- **Tight Fog**: 1–22 chunk start distance, with a fixed two-chunk fade. It edits the native FogDistanceSetting after LevelRendererPlayer::setupFog and restores the original values before the next fog pass. It applies to terrain air fog; water, lava and powder-snow fog remain native. Tight Fog requires Chunk LOD.
+- The legacy Volt-specific one-chunk-behind/grass shader treatment is not recreated byte-for-byte; this port delegates detail selection to Bedrock's native High/Low terrain LOD variants. The old material injection path is deliberately excluded because its 1.26.52 payload was documented to corrupt terrain on later builds.
+- Terrain hooks are discovered from LevelRendererPlayer RTTI/vtable at runtime. Controls remain locked when their required hook cannot be resolved.
 
 ## UI responsiveness
 
@@ -45,9 +52,9 @@ Instant UI overrides Bedrock's standard UI transition timing variables and loadi
 
 ## Limits
 
-Sodium+ does not overclock CPU/GPU, change Android's governor, bypass thermal limits, or change terrain chunk render distance. The entity and block-entity renderer hooks are disabled in this 1.3.7 stability build because the prior implementation used unverified internal layouts. Their sliders remain locked. This does not change terrain chunk loading or server simulation distance. VSync-off mode may increase heat, battery drain and tearing. Stop using experimental GL caches if visual glitches or crashes appear.
+Sodium+ does not overclock CPU/GPU, change Android's governor, or bypass thermal limits. Chunk LOD changes only the engine's high/low terrain detail cutoff; Tight Fog changes only the native terrain distance-fog planes. Neither changes terrain chunk loading, server simulation distance, entity visibility or block-entity visibility. VSync-off mode may increase heat, battery drain and tearing. The native terrain hooks require an in-game Bedrock 1.26.66 test; compilation is not proof of runtime stability.
 
-No fixed memory offsets, server packet hooks, movement edits or gameplay automation are used.
+No absolute function addresses, shader/material asset replacements, server packet hooks, movement edits or gameplay automation are used. Camera fields are read using the Bedrock 1.26.6X LeviLamina SDK layout.
 
 ## Target and build
 
@@ -56,12 +63,12 @@ No fixed memory offsets, server packet hooks, movement edits or gameplay automat
 - LeviLauncher Android native preloader
 - Android NDK 28.2.13676358 (r28c)
 
-GitHub Actions builds sodium-plus-1.3.7-arm64-v8a.levipack.
+GitHub Actions builds sodium-plus-1.4.0-arm64-v8a.levipack.
 
 ## Install and test
 
 1. Remove older Sodium+ versions from LeviLauncher.
-2. Import sodium-plus-1.3.7-arm64-v8a.levipack.
+2. Import sodium-plus-1.4.0-arm64-v8a.levipack.
 3. Enable Sodium+ and check the detected tier in its Automatic optimization category.
 4. Test identical world and render settings before/after; compare average FPS and frame-time, not only peak FPS.
 5. If texture issues appear, disable Skip redundant GL texture binds; if program/shader issues appear, disable Skip redundant GL program binds.

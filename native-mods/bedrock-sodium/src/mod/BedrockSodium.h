@@ -49,6 +49,8 @@ private:
     pl::memory::HookHandle mDeleteVertexArraysHook;
     pl::memory::HookHandle mBindFramebufferHook;
     pl::memory::HookHandle mDeleteFramebuffersHook;
+    pl::memory::HookHandle mSetupFogHook;
+    pl::memory::HookHandle mRecalculateRenderDistanceHook;
 
     std::atomic<bool> mModuleRegistered{false};
 };
