@@ -48,7 +48,7 @@ jobs:
               assert manifest["version"] == "0.1.4"
               assert manifest["minecraft_versions"] == ["1.26.66*"]
               native = archive.read("instant_inventory/libinstant_inventory.so")
-              assert native[:4] == b"\\x7fELF"
+              assert native[:4] == bytes([127]) + b"ELF"
           PY
 
   publish:
