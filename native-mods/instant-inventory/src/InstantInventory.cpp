@@ -5,13 +5,14 @@
 #include <pl/memory/Signature.hpp>
 #include <pl/memory/Vtable.hpp>
 
-#include <array>
+#include <cstddef>
 #include <atomic>
 #include <cstdint>
 #include <cstring>
 #include <dlfcn.h>
 #include <memory>
 #include <mutex>
+#include <string_view>
 
 namespace instant_inventory {
 namespace {
