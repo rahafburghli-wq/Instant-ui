@@ -129,12 +129,11 @@ std::atomic<bool> gPerformanceHintApiReady{false};
 std::atomic<bool> gPerformanceHintReady{false};
 std::atomic<std::int32_t> gPerformanceHintThreadId{0};
 std::atomic<bool> gFrameGenEnabled{true};
-std::atomic<int> gFrameGenTargetHz{120};
 std::atomic<int> gFrameGenBlendPercent{50};
 std::atomic<bool> gFrameGenActive{false};
-std::atomic<bool> gFrameGenBaselineReady{false};
-std::atomic<float> gFrameGenBaselineFps{0.0f};
-std::atomic<std::int64_t> gFrameGenBypassUntilNs{0};
+std::atomic<bool> gFrameGenPresentationApiReady{false};
+std::atomic<float> gFrameGenOutputFps{0.0f};
+std::atomic<std::int64_t> gGameFrameIntervalNs{16'666'667};
 
 void *gOriginalSwapBuffers{};
 void *gOriginalSwapInterval{};
@@ -236,6 +235,7 @@ struct FrameGenPipeline {
     bool ready{};
     bool unavailable{};
     bool hasPrevious{};
+    std::int64_t lastNativePresentationNs{};
 };
 thread_local FrameGenPipeline tFrameGen;
 
@@ -774,30 +774,59 @@ bool drawFrameGenMix(float blend) {
     return true;
 }
 
-// The extra present is a simple temporal blend, not motion-vector optical flow.
-// It is only attempted when two presents per source frame fit the selected target.
+
+using EglPresentationTimeAndroidFn =
+    EGLBoolean (*)(EGLDisplay, EGLSurface, std::int64_t);
+
+EglPresentationTimeAndroidFn eglPresentationTimeAndroid() {
+    static auto function = reinterpret_cast<EglPresentationTimeAndroidFn>(
+        eglGetProcAddress("eglPresentationTimeANDROID"));
+    gFrameGenPresentationApiReady.store(function != nullptr, std::memory_order_release);
+    return function;
+}
+
+bool setFrameGenPresentationTime(EGLDisplay display, EGLSurface surface,
+                                 std::int64_t presentationTimeNs) {
+    const auto function = eglPresentationTimeAndroid();
+    return function && function(display, surface, presentationTimeNs) == EGL_TRUE;
+}
+
+std::int64_t gameFrameIntervalNs() {
+    return std::clamp<std::int64_t>(
+        gGameFrameIntervalNs.load(std::memory_order_relaxed),
+        2'000'000, 100'000'000);
+}
+
+void recordOutputPresent(EGLBoolean result) {
+    if (result != EGL_TRUE) return;
+    using Clock = std::chrono::steady_clock;
+    static thread_local auto sampleStart = Clock::now();
+    static thread_local std::uint32_t count = 0;
+    ++count;
+    const auto now = Clock::now();
+    const auto elapsed = now - sampleStart;
+    if (elapsed >= std::chrono::seconds(1)) {
+        const double elapsedMs =
+            std::chrono::duration<double, std::milli>(elapsed).count();
+        const float fps = elapsedMs > 0.0
+            ? static_cast<float>(static_cast<double>(count) * 1000.0 / elapsedMs)
+            : 0.0f;
+        gFrameGenOutputFps.store(fps, std::memory_order_relaxed);
+        count = 0;
+        sampleStart = now;
+    }
+}
+
+// Every source frame after the first produces exactly one blended intermediate
+// present followed by the original native frame. The game loop is never throttled.
+// Android presentation timestamps are used when supported so BufferQueue can place
+// the two submitted buffers half a source-frame apart without sleeping the render thread.
 bool tryFrameGenPresent(EGLDisplay display, EGLSurface surface,
                         EglSwapBuffersFn original, EGLBoolean &result) {
     if (!gFrameGenEnabled.load(std::memory_order_relaxed) ||
-        !gModuleEnabled.load(std::memory_order_relaxed) ||
-        !gFrameGenBaselineReady.load(std::memory_order_acquire)) {
+        !gModuleEnabled.load(std::memory_order_relaxed)) {
         tFrameGen.hasPrevious = false;
-        return false;
-    }
-
-    using Clock = std::chrono::steady_clock;
-    const auto nowNs = std::chrono::duration_cast<std::chrono::nanoseconds>(
-        Clock::now().time_since_epoch()).count();
-    if (nowNs < gFrameGenBypassUntilNs.load(std::memory_order_relaxed)) {
-        tFrameGen.hasPrevious = false;
-        return false;
-    }
-
-    const float sourceFps = gFps.load(std::memory_order_relaxed);
-    const int targetHz = std::clamp(
-        gFrameGenTargetHz.load(std::memory_order_relaxed), 60, 120);
-    if (sourceFps <= 1.0f || sourceFps > static_cast<float>(targetHz) * 0.5f) {
-        tFrameGen.hasPrevious = false;
+        tFrameGen.lastNativePresentationNs = 0;
         return false;
     }
 
@@ -809,6 +838,7 @@ bool tryFrameGenPresent(EGLDisplay display, EGLSurface surface,
         eglQuerySurface(display, surface, EGL_HEIGHT, &height) != EGL_TRUE ||
         width <= 0 || height <= 0) {
         tFrameGen.hasPrevious = false;
+        tFrameGen.lastNativePresentationNs = 0;
         return false;
     }
 
@@ -816,56 +846,125 @@ bool tryFrameGenPresent(EGLDisplay display, EGLSurface surface,
     captureFrameGenGlState(state);
     if (state.drawFramebuffer != 0 || state.readFramebuffer != 0) {
         tFrameGen.hasPrevious = false;
+        tFrameGen.lastNativePresentationNs = 0;
         return false;
     }
 
     if (!ensureFrameGenPipeline(context, width, height)) {
         restoreFrameGenGlState(state);
         tFrameGen.hasPrevious = false;
+        tFrameGen.lastNativePresentationNs = 0;
         return false;
     }
 
+    // Save this real game frame before touching the default framebuffer.
     glActiveTexture(GL_TEXTURE0);
     glBindTexture(GL_TEXTURE_2D, tFrameGen.currentTexture);
     glCopyTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 0, 0, width, height);
 
+    const auto nowNs = std::chrono::duration_cast<std::chrono::nanoseconds>(
+        std::chrono::steady_clock::now().time_since_epoch()).count();
+    const std::int64_t intervalNs = gameFrameIntervalNs();
+    const bool presentationTimeAvailable =
+        eglPresentationTimeAndroid() != nullptr;
+
+    // The first native frame seeds history; every later native frame gets one
+    // generated midpoint and then its own unmodified presentation.
     if (!tFrameGen.hasPrevious) {
         tFrameGen.hasPrevious = true;
         std::swap(tFrameGen.previousTexture, tFrameGen.currentTexture);
+        const std::int64_t nativeTimeNs = nowNs + intervalNs;
+        if (presentationTimeAvailable &&
+            setFrameGenPresentationTime(display, surface, nativeTimeNs)) {
+            tFrameGen.lastNativePresentationNs = nativeTimeNs;
+        } else {
+            tFrameGen.lastNativePresentationNs = 0;
+        }
         restoreFrameGenGlState(state);
-        return false;
+        return false; // Caller submits the first native frame once.
+    }
+
+    const std::int64_t halfIntervalNs = std::max<std::int64_t>(
+        intervalNs / 2, 1'000'000);
+    std::int64_t generatedTimeNs = nowNs + halfIntervalNs;
+    std::int64_t nativeTimeNs = generatedTimeNs + halfIntervalNs;
+
+    if (presentationTimeAvailable && tFrameGen.lastNativePresentationNs > 0) {
+        const std::int64_t plannedGenerated =
+            tFrameGen.lastNativePresentationNs + halfIntervalNs;
+        const std::int64_t plannedNative =
+            tFrameGen.lastNativePresentationNs + intervalNs;
+        // Keep timestamps in the future after a hitch; don't submit stale PTS values.
+        if (plannedGenerated > nowNs + 250'000) {
+            generatedTimeNs = plannedGenerated;
+            nativeTimeNs = std::max(plannedNative, generatedTimeNs + 1'000'000);
+        }
     }
 
     const float blend = static_cast<float>(
         gFrameGenBlendPercent.load(std::memory_order_relaxed)) / 100.0f;
+
+    // Present one intermediate frame between the previous and current native frames.
     if (!drawFrameGenMix(blend)) {
         restoreFrameGenGlState(state);
+        tFrameGen.hasPrevious = false;
+        tFrameGen.lastNativePresentationNs = 0;
         return false;
     }
 
-    result = original(display, surface);
-    if (result != EGL_TRUE) {
-        restoreFrameGenGlState(state);
+    bool generatedTimestampSet = false;
+    if (presentationTimeAvailable) {
+        generatedTimestampSet = setFrameGenPresentationTime(
+            display, surface, generatedTimeNs);
+    }
+    const EGLBoolean generatedResult = original(display, surface);
+    recordOutputPresent(generatedResult);
+    if (generatedResult != EGL_TRUE) {
+        // Recover by submitting the actual game frame instead of dropping it.
+        if (drawFrameGenMix(1.0f)) {
+            restoreFrameGenGlState(state);
+            result = original(display, surface);
+            recordOutputPresent(result);
+        } else {
+            restoreFrameGenGlState(state);
+            result = generatedResult;
+        }
+        tFrameGen.hasPrevious = false;
+        tFrameGen.lastNativePresentationNs = 0;
         return true;
     }
 
-    // Draw the actual game frame into the new back buffer before its present.
+    // Repaint the exact current game frame into the new back buffer and queue it
+    // after the generated midpoint. No frame-rate threshold is used here.
     if (!drawFrameGenMix(1.0f)) {
         restoreFrameGenGlState(state);
         result = original(display, surface);
+        recordOutputPresent(result);
+        tFrameGen.hasPrevious = false;
+        tFrameGen.lastNativePresentationNs = 0;
         return true;
+    }
+
+    if (presentationTimeAvailable && generatedTimestampSet) {
+        if (!setFrameGenPresentationTime(display, surface, nativeTimeNs)) {
+            tFrameGen.lastNativePresentationNs = 0;
+        }
     }
     restoreFrameGenGlState(state);
     result = original(display, surface);
+    recordOutputPresent(result);
+
     if (result == EGL_TRUE) {
         std::swap(tFrameGen.previousTexture, tFrameGen.currentTexture);
+        tFrameGen.lastNativePresentationNs =
+            (presentationTimeAvailable && generatedTimestampSet) ? nativeTimeNs : 0;
         gFrameGenActive.store(true, std::memory_order_relaxed);
     } else {
         tFrameGen.hasPrevious = false;
+        tFrameGen.lastNativePresentationNs = 0;
     }
     return true;
 }
-
 EGLBoolean swapBuffersDetour(EGLDisplay display, EGLSurface surface) {
     const auto original = functionFrom<EglSwapBuffersFn>(gOriginalSwapBuffers);
     if (!original) return EGL_FALSE;
@@ -895,7 +994,9 @@ EGLBoolean swapBuffersDetour(EGLDisplay display, EGLSurface surface) {
             display, surface, original, frameGenResult)) {
         return frameGenResult;
     }
-    return original(display, surface);
+    const EGLBoolean passthroughResult = original(display, surface);
+    detail::recordOutputPresent(passthroughResult);
+    return passthroughResult;
 }
 
 EGLBoolean swapIntervalDetour(EGLDisplay display, EGLint interval) {
@@ -1308,11 +1409,6 @@ void onConfigChanged(std::string_view, std::string_view key,
     } else if (key == "framegen_enabled") {
         gFrameGenEnabled.store(enabled, std::memory_order_relaxed);
         gFrameGenActive.store(false, std::memory_order_relaxed);
-    } else if (key == "framegen_target_hz") {
-        const int parsed = std::clamp(parseIntegerSetting(value, 120), 60, 120);
-        const int snapped = 60 + (((parsed - 60 + 15) / 30) * 30);
-        gFrameGenTargetHz.store(std::clamp(snapped, 60, 120), std::memory_order_relaxed);
-        gFrameGenActive.store(false, std::memory_order_relaxed);
     } else if (key == "framegen_blend_percent") {
         gFrameGenBlendPercent.store(
             std::clamp(parseIntegerSetting(value, 50), 5, 95),
@@ -1406,15 +1502,15 @@ void refreshSettingsSchema() {
     }
 
     pl::modmenu::ConfigSchemaBuilder schema;
-    schema.category("automatic", "Automatic optimization",
+    schema.category("framegen", "FrameGen",
+                    "2× frame generation: one blended intermediate frame between every pair of native game frames.")
+          .category("automatic", "Automatic optimization",
                     "Detects your Android device and selects a safe performance profile.")
           .category("manual", "Manual settings",
                     "Manual changes override the matching automatic setting until reset.")
           .category("terrain", "Terrain optimization",
                     "Native terrain LOD and distance-fog controls, without replacing shader or material assets.")
-          .category("framegen", "FrameGen",
-                    "Blended intermediate presents, output target, blend strength and optional FPS HUD.")
-          .defaultCategory("automatic");
+          .defaultCategory("framegen");
 
     pl::modmenu::ConfigNodeV2 autoNode;
     autoNode.id = "auto_optimize";
@@ -1508,33 +1604,21 @@ void refreshSettingsSchema() {
     addInfoNode(schema, "override_status", "automatic", "Control status",
                 overrideStatus);
 
+    addInfoNode(schema, "framegen_multiplier", "framegen",
+                "Frame generation mode",
+                "2× — one generated intermediate frame between every pair of native game frames. The first native frame seeds history; every later native frame submits a blended midpoint plus the real frame. No 60 FPS threshold and no source-FPS cap.");
+
     pl::modmenu::ConfigNodeV2 frameGenNode;
     frameGenNode.id = "framegen_enabled";
     frameGenNode.key = "framegen_enabled";
     frameGenNode.category = "framegen";
-    frameGenNode.title = "Enable FrameGen";
-    frameGenNode.description = "Presents one blended intermediate frame only when two presents per game frame fit the selected refresh target. It never caps the game's render FPS.";
+    frameGenNode.title = "Enable FrameGen 2×";
+    frameGenNode.description = "Generate one blended intermediate frame between every pair of real game frames, regardless of native FPS.";
     frameGenNode.type = pl::modmenu::ConfigControlTypeV2::Toggle;
     frameGenNode.defaultValue = "true";
     frameGenNode.currentValue = gFrameGenEnabled.load(std::memory_order_relaxed) ? "true" : "false";
     frameGenNode.hasCurrentValue = true;
     schema.node(std::move(frameGenNode));
-
-    pl::modmenu::ConfigNodeV2 frameGenTarget;
-    frameGenTarget.id = "framegen_target_hz";
-    frameGenTarget.key = "framegen_target_hz";
-    frameGenTarget.category = "framegen";
-    frameGenTarget.title = "FrameGen target refresh";
-    frameGenTarget.description = "Target output cadence. On a 120 Hz display, interpolation is bypassed above 60 source FPS to protect native performance.";
-    frameGenTarget.type = pl::modmenu::ConfigControlTypeV2::SliderInt;
-    frameGenTarget.defaultValue = "120";
-    frameGenTarget.currentValue = std::to_string(gFrameGenTargetHz.load(std::memory_order_relaxed));
-    frameGenTarget.hasCurrentValue = true;
-    frameGenTarget.minValue = "60";
-    frameGenTarget.maxValue = "120";
-    frameGenTarget.step = "30";
-    frameGenTarget.unit = "Hz";
-    schema.node(std::move(frameGenTarget));
 
     pl::modmenu::ConfigNodeV2 frameGenBlend;
     frameGenBlend.id = "framegen_blend_percent";
@@ -1552,29 +1636,27 @@ void refreshSettingsSchema() {
     frameGenBlend.unit = "%";
     schema.node(std::move(frameGenBlend));
 
-    const int frameGenTargetHz = gFrameGenTargetHz.load(std::memory_order_relaxed);
     addInfoNode(schema, "framegen_status", "framegen", "FrameGen status",
-                gFrameGenActive.load(std::memory_order_relaxed)
-                    ? "Blended intermediate + native game presentations active. FPS guard is monitoring native render rate."
-                    : ("Native-FPS priority: pass-through while warming up or above " +
-                       std::to_string(frameGenTargetHz / 2) +
-                       " source FPS. If generation lowers native FPS by more than 8% for two 1-second samples, it pauses for 30 seconds. Interpolation is temporal blending, not optical flow."));
+                std::string("Mode: 2× one midpoint per native frame | Presentation timestamps: ") +
+                (gFrameGenPresentationApiReady.load(std::memory_order_acquire)
+                    ? "available" : "checking / fallback") +
+                " | The interpolation is a temporal cross-fade, not motion-vector optical flow.");
 
     pl::modmenu::ConfigNodeV2 fpsNode;
     fpsNode.id = "show_fps";
     fpsNode.key = "show_fps";
     fpsNode.category = "framegen";
-    fpsNode.title = "Game FPS / FrameGen HUD";
-    fpsNode.description = "Show native game FPS and the FrameGen present rate when interpolation is active.";
+    fpsNode.title = "Game FPS / submitted presents HUD";
+    fpsNode.description = "Show real game-rendered FPS separately from successful EGL buffer submissions. With FrameGen active, submissions should approach 2× game FPS.";
     fpsNode.type = pl::modmenu::ConfigControlTypeV2::Toggle;
     fpsNode.defaultValue = "false";
     fpsNode.currentValue = gShowFps.load(std::memory_order_relaxed) ? "true" : "false";
     fpsNode.hasCurrentValue = true;
     schema.node(std::move(fpsNode));
 
-    addInfoNode(schema, "framegen_native_priority", "framegen",
-                "Native FPS priority",
-                "Always leaves the game render loop uncapped. FrameGen waits for three native-FPS samples, then automatically bypasses the extra GPU work if it reduces game-rendered FPS by more than 8% for two consecutive samples. It retries after 30 seconds.");
+    addInfoNode(schema, "framegen_timing", "framegen",
+                "Frame presentation",
+                "Uses Android presentation timestamps when the EGL extension is available to queue the midpoint at half a source-frame interval and the native frame at the next interval. No sleep or explicit frame-rate cap is inserted into the game loop.");
 
     pl::modmenu::ConfigNodeV2 vsyncNode;
     vsyncNode.id = "disable_vsync";
@@ -1700,7 +1782,7 @@ BedrockSodiumMod::BedrockSodiumMod()
     : mSelf(*ll::mod::NativeMod::current()) {}
 
 bool BedrockSodiumMod::load() {
-    mSelf.getLogger().info("Sodium+ 1.5.1 loaded for arm64-v8a / Minecraft 1.26.66");
+    mSelf.getLogger().info("Sodium+ 1.5.2 loaded for arm64-v8a / Minecraft 1.26.66");
     return true;
 }
 
@@ -2082,50 +2164,14 @@ void BedrockSodiumMod::onPresent() {
             frameCount > 0 ? static_cast<float>(elapsedMs / frameCount) : 0.0f,
             std::memory_order_relaxed);
 
-        // Establish a native-render baseline before allowing interpolation.
-        // This measures actual game presents (onPresent is called once per game
-        // eglSwapBuffers call), not the additional generated presentation.
-        const bool previousWindowUsedFrameGen =
-            detail::gFrameGenActive.load(std::memory_order_relaxed);
-        if (!detail::gFrameGenBaselineReady.load(std::memory_order_relaxed)) {
-            if (fps > 1.0f && std::isfinite(fps)) {
-                frameGenBaselineSum += fps;
-                ++frameGenBaselineSamples;
-                if (frameGenBaselineSamples >= 3) {
-                    const float baseline = static_cast<float>(
-                        frameGenBaselineSum / frameGenBaselineSamples);
-                    detail::gFrameGenBaselineFps.store(baseline, std::memory_order_relaxed);
-                    detail::gFrameGenBaselineReady.store(true, std::memory_order_release);
-                }
-            }
-        } else {
-            const float baseline =
-                detail::gFrameGenBaselineFps.load(std::memory_order_relaxed);
-            if (previousWindowUsedFrameGen && baseline > 1.0f &&
-                fps < baseline * 0.92f) {
-                ++frameGenRegressionWindows;
-                if (frameGenRegressionWindows >= 2) {
-                    using Ns = std::chrono::nanoseconds;
-                    const auto nowNs = std::chrono::duration_cast<Ns>(
-                        now.time_since_epoch()).count();
-                    detail::gFrameGenBypassUntilNs.store(
-                        nowNs + std::chrono::duration_cast<Ns>(
-                            std::chrono::seconds(30)).count(),
-                        std::memory_order_relaxed);
-                    detail::gFrameGenActive.store(false, std::memory_order_relaxed);
-                    frameGenRegressionWindows = 0;
-                }
-            } else {
-                frameGenRegressionWindows = 0;
-            }
-
-            // Refresh the baseline only during pass-through windows, so the
-            // guard compares FrameGen against the current scene's native FPS.
-            if (!previousWindowUsedFrameGen && fps > 1.0f && std::isfinite(fps)) {
-                const float updated = baseline > 1.0f
-                    ? baseline * 0.90f + fps * 0.10f : fps;
-                detail::gFrameGenBaselineFps.store(updated, std::memory_order_relaxed);
-            }
+        // Track the source game's frame period for optional Android presentation
+        // timestamps. Frame generation itself does not wait for these samples.
+        if (frameDurationNs >= 2'000'000 && frameDurationNs <= 100'000'000) {
+            const auto previous =
+                detail::gGameFrameIntervalNs.load(std::memory_order_relaxed);
+            const auto smoothed =
+                (previous * 3 + frameDurationNs) / 4;
+            detail::gGameFrameIntervalNs.store(smoothed, std::memory_order_relaxed);
         }
 
         sampleStart = now;
@@ -2162,10 +2208,11 @@ void BedrockSodiumMod::refreshOverlay() {
     char overlayText[256]{};
     if (fps > 0.0f) {
         const bool generated = detail::gFrameGenActive.load(std::memory_order_relaxed);
-        const float presentedRate = generated ? fps * 2.0f : fps;
+        const float submittedRate =
+            detail::gFrameGenOutputFps.load(std::memory_order_relaxed);
         std::snprintf(overlayText, sizeof(overlayText),
-                      "Sodium+ | Game %.0f FPS | Presents %.0f/s%s | %.2f ms | GL skips P/T/B/V/F: %llu/%llu/%llu/%llu/%llu | %s",
-                      fps, presentedRate, generated ? " (FrameGen)" : "",
+                      "Sodium+ | Game %.0f FPS | EGL submissions %.0f/s%s | %.2f ms | GL skips P/T/B/V/F: %llu/%llu/%llu/%llu/%llu | %s",
+                      fps, submittedRate, generated ? " (FrameGen 2x)" : "",
                       frameMs, static_cast<unsigned long long>(programSkips),
                       static_cast<unsigned long long>(textureSkips),
                       static_cast<unsigned long long>(bufferSkips),
