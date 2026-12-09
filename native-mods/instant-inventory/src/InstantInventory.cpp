@@ -65,6 +65,12 @@ bool gOpenRequestPending = false;
 int gServerContainerId = kNoContainer;
 int gServerContainerType = static_cast<std::int8_t>(kInventoryContainerType);
 
+// Prepare the local open event when the world starts so opening the inventory
+// on a tap does not need to allocate or initialize a packet.
+std::mutex gPreparedOpenPacketMutex;
+std::shared_ptr<Packet> gPreparedInventoryOpenPacket;
+void* gPreparedInventoryOpenDispatcher = nullptr;
+
 template <typename T>
 T functionFrom(void* address) {
     return reinterpret_cast<T>(address);
@@ -83,6 +89,34 @@ void* packetDispatcher(const std::shared_ptr<Packet>& packet) {
     const auto* bytes = reinterpret_cast<const std::uint8_t*>(packet.get());
     // Packet::mHandler follows the 16-byte aligned receive timepoint at offset 24.
     return *reinterpret_cast<void* const*>(bytes + 32);
+}
+
+void initializeLocalInventoryOpenPacket(const std::shared_ptr<Packet>& packet) {
+    if (!packet) return;
+    auto* bytes = reinterpret_cast<std::uint8_t*>(packet.get());
+
+    // ContainerOpenPacket payload: ContainerID, ContainerType, BlockPos, ActorUniqueID.
+    bytes[48] = kInventoryContainerId;
+    bytes[49] = kInventoryContainerType;
+    std::memset(bytes + 52, 0, 12);
+    const std::int64_t invalidEntityId = -1;
+    std::memcpy(bytes + 64, &invalidEntityId, sizeof(invalidEntityId));
+}
+
+void prepareLocalInventoryOpenPacket() {
+    const auto factory = gPacketFactory.load(std::memory_order_acquire);
+    if (!factory) return;
+
+    auto packet = factory(kContainerOpenPacketId);
+    if (!packet) return;
+    initializeLocalInventoryOpenPacket(packet);
+
+    void* dispatcher = packetDispatcher(packet);
+    if (!dispatcher) return;
+
+    std::lock_guard<std::mutex> lock(gPreparedOpenPacketMutex);
+    gPreparedInventoryOpenPacket = std::move(packet);
+    gPreparedInventoryOpenDispatcher = dispatcher;
 }
 
 void* dispatcherHandleFunction(void* dispatcher) {
@@ -145,31 +179,34 @@ bool sendServerContainerCloseNetwork(
 }
 
 bool openLocalInventory() {
-    const auto factory = gPacketFactory.load(std::memory_order_acquire);
     const auto callback = gNetEventCallback.load(std::memory_order_acquire);
     const auto networkIdentifier = gNetworkIdentifier.load(std::memory_order_acquire);
     const auto originalOpen = functionFrom<HandlerDispatcherFn>(gOriginalContainerOpenHandler);
+    if (!callback || !networkIdentifier || !originalOpen) return false;
 
-    if (!factory || !callback || !networkIdentifier || !originalOpen) return false;
+    std::shared_ptr<Packet> openPacket;
+    void* dispatcher = nullptr;
+    {
+        std::lock_guard<std::mutex> lock(gPreparedOpenPacketMutex);
+        openPacket = gPreparedInventoryOpenPacket;
+        dispatcher = gPreparedInventoryOpenDispatcher;
+    }
 
-    auto openPacket = factory(kContainerOpenPacketId);
-    if (!openPacket) return false;
+    // Fallback keeps vanilla-compatible behavior if StartGame has not yet prepared
+    // the packet for this connection.
+    if (!openPacket) {
+        const auto factory = gPacketFactory.load(std::memory_order_acquire);
+        if (!factory) return false;
+        openPacket = factory(kContainerOpenPacketId);
+        if (!openPacket) return false;
+        dispatcher = packetDispatcher(openPacket);
+    }
 
-    auto* bytes = reinterpret_cast<std::uint8_t*>(openPacket.get());
-
-    // ContainerOpenPacket payload: ContainerID, ContainerType, BlockPos, ActorUniqueID.
-    bytes[48] = kInventoryContainerId;
-    bytes[49] = kInventoryContainerType;
-    std::memset(bytes + 52, 0, 12);
-    const std::int64_t invalidEntityId = -1;
-    std::memcpy(bytes + 64, &invalidEntityId, sizeof(invalidEntityId));
-
-    void* dispatcher = packetDispatcher(openPacket);
     if (!dispatcher) return false;
+    initializeLocalInventoryOpenPacket(openPacket);
 
-    // Run the ContainerOpen packet's own engine dispatcher locally. This reaches
-    // the game's normal NetEventCallback::handle(ContainerOpenPacket) implementation.
-    // Use the saved original dispatcher to bypass the server-response interception.
+    // Dispatch locally before the network send. The screen can enter the next UI
+    // frame immediately; the regular InteractPacket still goes to the server.
     originalOpen(dispatcher, networkIdentifier, callback, openPacket);
     return true;
 }
@@ -325,15 +362,28 @@ void startGameDispatcherDetour(void* dispatcher, const void* source,
         gRecipientSubId.store(0, std::memory_order_release);
         gSendPath.store(0, std::memory_order_release);
 
-        std::lock_guard<std::mutex> lock(gInventoryStateMutex);
-        gLocalInventoryOpen = false;
-        gOpenRequestPending = false;
-        gServerContainerId = kNoContainer;
-        gServerContainerType = static_cast<std::int8_t>(kInventoryContainerType);
+        {
+            std::lock_guard<std::mutex> lock(gInventoryStateMutex);
+            gLocalInventoryOpen = false;
+            gOpenRequestPending = false;
+            gServerContainerId = kNoContainer;
+            gServerContainerType = static_cast<std::int8_t>(kInventoryContainerType);
+        }
+        {
+            std::lock_guard<std::mutex> lock(gPreparedOpenPacketMutex);
+            gPreparedInventoryOpenPacket.reset();
+            gPreparedInventoryOpenDispatcher = nullptr;
+        }
     }
 
     const auto original = functionFrom<HandlerDispatcherFn>(gOriginalStartGameHandler);
     if (original) original(dispatcher, source, callback, packet);
+
+    // Build the synthetic open event after StartGame has initialized the local
+    // connection. This removes packet construction from the player's tap.
+    if (gEnabled.load(std::memory_order_acquire)) {
+        prepareLocalInventoryOpenPacket();
+    }
 }
 
 void containerOpenDispatcherDetour(void* dispatcher, const void* source,
@@ -440,7 +490,7 @@ InstantInventoryMod::InstantInventoryMod()
 
 bool InstantInventoryMod::load() {
     mSelf.getLogger().info(
-        "Instant Inventory 0.1.1 loaded for ARM64 / Minecraft Bedrock 1.26.66");
+        "Instant Inventory 0.1.2 loaded for ARM64 / Minecraft Bedrock 1.26.66");
     return true;
 }
 
@@ -487,6 +537,11 @@ bool InstantInventoryMod::disable() {
         gLocalInventoryOpen = false;
         gOpenRequestPending = false;
         gServerContainerId = kNoContainer;
+    }
+    {
+        std::lock_guard<std::mutex> lock(gPreparedOpenPacketMutex);
+        gPreparedInventoryOpenPacket.reset();
+        gPreparedInventoryOpenDispatcher = nullptr;
     }
 
     gMod.store(nullptr, std::memory_order_release);
