@@ -132,6 +132,9 @@ std::atomic<bool> gFrameGenEnabled{true};
 std::atomic<int> gFrameGenTargetHz{120};
 std::atomic<int> gFrameGenBlendPercent{50};
 std::atomic<bool> gFrameGenActive{false};
+std::atomic<bool> gFrameGenBaselineReady{false};
+std::atomic<float> gFrameGenBaselineFps{0.0f};
+std::atomic<std::int64_t> gFrameGenBypassUntilNs{0};
 
 void *gOriginalSwapBuffers{};
 void *gOriginalSwapInterval{};
@@ -776,7 +779,16 @@ bool drawFrameGenMix(float blend) {
 bool tryFrameGenPresent(EGLDisplay display, EGLSurface surface,
                         EglSwapBuffersFn original, EGLBoolean &result) {
     if (!gFrameGenEnabled.load(std::memory_order_relaxed) ||
-        !gModuleEnabled.load(std::memory_order_relaxed)) {
+        !gModuleEnabled.load(std::memory_order_relaxed) ||
+        !gFrameGenBaselineReady.load(std::memory_order_acquire)) {
+        tFrameGen.hasPrevious = false;
+        return false;
+    }
+
+    using Clock = std::chrono::steady_clock;
+    const auto nowNs = std::chrono::duration_cast<std::chrono::nanoseconds>(
+        Clock::now().time_since_epoch()).count();
+    if (nowNs < gFrameGenBypassUntilNs.load(std::memory_order_relaxed)) {
         tFrameGen.hasPrevious = false;
         return false;
     }
@@ -1543,10 +1555,10 @@ void refreshSettingsSchema() {
     const int frameGenTargetHz = gFrameGenTargetHz.load(std::memory_order_relaxed);
     addInfoNode(schema, "framegen_status", "framegen", "FrameGen status",
                 gFrameGenActive.load(std::memory_order_relaxed)
-                    ? "Intermediate + game presents are active on this render thread."
-                    : ("Pass-through until game FPS is at or below " +
+                    ? "Blended intermediate + native game presentations active. FPS guard is monitoring native render rate."
+                    : ("Native-FPS priority: pass-through while warming up or above " +
                        std::to_string(frameGenTargetHz / 2) +
-                       " FPS. The effect is temporal blending, not motion-vector optical flow."));
+                       " source FPS. If generation lowers native FPS by more than 8% for two 1-second samples, it pauses for 30 seconds. Interpolation is temporal blending, not optical flow."));
 
     pl::modmenu::ConfigNodeV2 fpsNode;
     fpsNode.id = "show_fps";
@@ -1559,6 +1571,10 @@ void refreshSettingsSchema() {
     fpsNode.currentValue = gShowFps.load(std::memory_order_relaxed) ? "true" : "false";
     fpsNode.hasCurrentValue = true;
     schema.node(std::move(fpsNode));
+
+    addInfoNode(schema, "framegen_native_priority", "framegen",
+                "Native FPS priority",
+                "Always leaves the game render loop uncapped. FrameGen waits for three native-FPS samples, then automatically bypasses the extra GPU work if it reduces game-rendered FPS by more than 8% for two consecutive samples. It retries after 30 seconds.");
 
     pl::modmenu::ConfigNodeV2 vsyncNode;
     vsyncNode.id = "disable_vsync";
@@ -1684,7 +1700,7 @@ BedrockSodiumMod::BedrockSodiumMod()
     : mSelf(*ll::mod::NativeMod::current()) {}
 
 bool BedrockSodiumMod::load() {
-    mSelf.getLogger().info("Sodium+ 1.4.3 loaded for arm64-v8a / Minecraft 1.26.66");
+    mSelf.getLogger().info("Sodium+ 1.5.1 loaded for arm64-v8a / Minecraft 1.26.66");
     return true;
 }
 
@@ -2021,6 +2037,9 @@ void BedrockSodiumMod::onPresent() {
     static thread_local auto spikeGuardUntil = Clock::time_point{};
     static thread_local std::uint32_t frameCount = 0;
     static thread_local unsigned int spikeCount = 0;
+    static thread_local unsigned int frameGenBaselineSamples = 0;
+    static thread_local double frameGenBaselineSum = 0.0;
+    static thread_local unsigned int frameGenRegressionWindows = 0;
     std::int64_t frameDurationNs = 0;
     if (lastPresent.time_since_epoch().count() != 0) {
         frameDurationNs = std::chrono::duration_cast<std::chrono::nanoseconds>(
@@ -2062,6 +2081,53 @@ void BedrockSodiumMod::onPresent() {
         detail::gFrameMilliseconds.store(
             frameCount > 0 ? static_cast<float>(elapsedMs / frameCount) : 0.0f,
             std::memory_order_relaxed);
+
+        // Establish a native-render baseline before allowing interpolation.
+        // This measures actual game presents (onPresent is called once per game
+        // eglSwapBuffers call), not the additional generated presentation.
+        const bool previousWindowUsedFrameGen =
+            detail::gFrameGenActive.load(std::memory_order_relaxed);
+        if (!detail::gFrameGenBaselineReady.load(std::memory_order_relaxed)) {
+            if (fps > 1.0f && std::isfinite(fps)) {
+                frameGenBaselineSum += fps;
+                ++frameGenBaselineSamples;
+                if (frameGenBaselineSamples >= 3) {
+                    const float baseline = static_cast<float>(
+                        frameGenBaselineSum / frameGenBaselineSamples);
+                    detail::gFrameGenBaselineFps.store(baseline, std::memory_order_relaxed);
+                    detail::gFrameGenBaselineReady.store(true, std::memory_order_release);
+                }
+            }
+        } else {
+            const float baseline =
+                detail::gFrameGenBaselineFps.load(std::memory_order_relaxed);
+            if (previousWindowUsedFrameGen && baseline > 1.0f &&
+                fps < baseline * 0.92f) {
+                ++frameGenRegressionWindows;
+                if (frameGenRegressionWindows >= 2) {
+                    using Ns = std::chrono::nanoseconds;
+                    const auto nowNs = std::chrono::duration_cast<Ns>(
+                        now.time_since_epoch()).count();
+                    detail::gFrameGenBypassUntilNs.store(
+                        nowNs + std::chrono::duration_cast<Ns>(
+                            std::chrono::seconds(30)).count(),
+                        std::memory_order_relaxed);
+                    detail::gFrameGenActive.store(false, std::memory_order_relaxed);
+                    frameGenRegressionWindows = 0;
+                }
+            } else {
+                frameGenRegressionWindows = 0;
+            }
+
+            // Refresh the baseline only during pass-through windows, so the
+            // guard compares FrameGen against the current scene's native FPS.
+            if (!previousWindowUsedFrameGen && fps > 1.0f && std::isfinite(fps)) {
+                const float updated = baseline > 1.0f
+                    ? baseline * 0.90f + fps * 0.10f : fps;
+                detail::gFrameGenBaselineFps.store(updated, std::memory_order_relaxed);
+            }
+        }
+
         sampleStart = now;
         frameCount = 0;
     }
