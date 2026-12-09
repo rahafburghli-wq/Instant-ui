@@ -32,7 +32,6 @@ private:
     void *mEglLibrary{};
     void *mGlesLibrary{};
     void *mGlesFallbackLibrary{};
-    void *mMinecraftLibrary{};
 
     pl::memory::HookHandle mSwapBuffersHook;
     pl::memory::HookHandle mSwapIntervalHook;
@@ -50,9 +49,6 @@ private:
     pl::memory::HookHandle mDeleteVertexArraysHook;
     pl::memory::HookHandle mBindFramebufferHook;
     pl::memory::HookHandle mDeleteFramebuffersHook;
-    pl::memory::HookHandle mEntityRenderHook;
-    pl::memory::HookHandle mVanillaBlockEntityDistanceHook;
-    pl::memory::HookHandle mBeaconBlockEntityDistanceHook;
 
     std::atomic<bool> mModuleRegistered{false};
 };

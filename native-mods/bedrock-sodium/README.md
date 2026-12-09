@@ -1,4 +1,4 @@
-# Sodium+ 1.3.6 (ARM64 LeviPack)
+# Sodium+ 1.3.7 (ARM64 LeviPack)
 
 Native Bedrock/LeviLauncher performance mod with device-aware maximum-FPS profiles and editable manual settings.
 
@@ -33,7 +33,7 @@ These caches are experimental optimizations of redundant state-setting calls, no
 - Skip redundant GL program binds.
 - Skip redundant GL texture binds.
 - Skip redundant GL array-buffer, vertex-array and framebuffer binds.
-- Entity and block-entity render-distance sliders, each adjustable from 1 to 92 chunks when the corresponding Bedrock renderer hooks are available.
+- Entity and block-entity render-distance settings are shown but disabled in 1.3.7 for world-entry stability; do not enable renderer callbacks until the game-build camera/object layout is verified.
 - VSync remains a manual on/off setting.
 - Automatic optimization and a reset button to clear manual overrides.
 
@@ -45,7 +45,7 @@ Instant UI overrides Bedrock's standard UI transition timing variables and loadi
 
 ## Limits
 
-Sodium+ does not overclock CPU/GPU, change Android's governor, bypass thermal limits, or change terrain chunk render distance. The entity and block-entity sliders apply camera-distance culling at Bedrock's renderer entry points; they do not increase the world's loaded chunk distance or server simulation distance. Sliders remain disabled if their matching renderer symbols are unavailable. VSync-off mode may increase heat, battery drain and tearing. Stop using experimental GL caches if visual glitches or crashes appear.
+Sodium+ does not overclock CPU/GPU, change Android's governor, bypass thermal limits, or change terrain chunk render distance. The entity and block-entity renderer hooks are disabled in this 1.3.7 stability build because the prior implementation used unverified internal layouts. Their sliders remain locked. This does not change terrain chunk loading or server simulation distance. VSync-off mode may increase heat, battery drain and tearing. Stop using experimental GL caches if visual glitches or crashes appear.
 
 No fixed memory offsets, server packet hooks, movement edits or gameplay automation are used.
 
@@ -56,12 +56,12 @@ No fixed memory offsets, server packet hooks, movement edits or gameplay automat
 - LeviLauncher Android native preloader
 - Android NDK 28.2.13676358 (r28c)
 
-GitHub Actions builds sodium-plus-1.3.6-arm64-v8a.levipack.
+GitHub Actions builds sodium-plus-1.3.7-arm64-v8a.levipack.
 
 ## Install and test
 
 1. Remove older Sodium+ versions from LeviLauncher.
-2. Import sodium-plus-1.3.6-arm64-v8a.levipack.
+2. Import sodium-plus-1.3.7-arm64-v8a.levipack.
 3. Enable Sodium+ and check the detected tier in its Automatic optimization category.
 4. Test identical world and render settings before/after; compare average FPS and frame-time, not only peak FPS.
 5. If texture issues appear, disable Skip redundant GL texture binds; if program/shader issues appear, disable Skip redundant GL program binds.
