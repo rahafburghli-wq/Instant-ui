@@ -1,4 +1,4 @@
-# Sodium+ 1.3.4 (ARM64 LeviPack)
+# Sodium+ 1.3.5 (ARM64 LeviPack)
 
 Native Bedrock/LeviLauncher performance mod with device-aware maximum-FPS profiles and editable manual settings.
 
@@ -51,20 +51,20 @@ No fixed memory offsets, server packet hooks, movement edits or gameplay automat
 
 ## Target and build
 
-- Minecraft Bedrock: 1.26.66 (manifest matches version strings beginning with 1.26.66)
+- Minecraft Bedrock: 1.26.70 (manifest matches version strings beginning with 1.26.70)
 - Android ABI: arm64-v8a
 - LeviLauncher Android native preloader
 - Android NDK 28.2.13676358 (r28c)
 
-GitHub Actions builds sodium-plus-1.3.4-arm64-v8a.levipack.
+GitHub Actions builds sodium-plus-1.3.5-arm64-v8a.levipack.
 
 ## Install and test
 
 1. Remove older Sodium+ versions from LeviLauncher.
-2. Import sodium-plus-1.3.4-arm64-v8a.levipack.
+2. Import sodium-plus-1.3.5-arm64-v8a.levipack.
 3. Enable Sodium+ and check the detected tier in its Automatic optimization category.
 4. Test identical world and render settings before/after; compare average FPS and frame-time, not only peak FPS.
 5. If texture issues appear, disable Skip redundant GL texture binds; if program/shader issues appear, disable Skip redundant GL program binds.
 6. Turn off the FPS HUD after testing to shave off its small overlay/sampling work.
 
-Real-device behavior still needs to be tested on your phone.
+The package target is Bedrock 1.26.70. Entity and block-entity hooks are discovered at runtime and remain fail-closed when their signature or RTTI lookup is unavailable. Their actual 1.26.70 behavior still requires an in-game check; a successful build is not proof that those render-distance sliders work on-device.

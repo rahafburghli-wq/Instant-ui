@@ -27,7 +27,7 @@ jobs:
       - name: Upload resource pack
         uses: actions/upload-artifact@v4
         with:
-          name: InstantUI-Bedrock-1.26.66
-          path: dist/InstantUI-Bedrock-1.26.66.mcpack
+          name: InstantUI-Bedrock-1.26.70
+          path: dist/InstantUI-Bedrock-1.26.70.mcpack
           if-no-files-found: error
           retention-days: 30

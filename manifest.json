@@ -4,14 +4,14 @@
     "name": "Instant UI",
     "description": "Zero-duration transitions for Bedrock menus, containers, and dialogs. Client-side UI timing only.",
     "uuid": "ac1a6d9f-1539-4ad0-9c2c-7f6a56b8e4a1",
-    "version": [1, 0, 0],
-    "min_engine_version": [1, 26, 60]
+    "version": [1, 0, 1],
+    "min_engine_version": [1, 26, 70]
   },
   "modules": [
     {
       "type": "resources",
       "uuid": "42d28af8-3d30-4cc7-92a5-62c0844ee6fa",
-      "version": [1, 0, 0]
+      "version": [1, 0, 1]
     }
   ]
 }

@@ -51,9 +51,9 @@ static_assert(sizeof(GameVec3) == 12);
 static_assert(sizeof(GameVec2) == 8);
 static_assert(sizeof(GameBlockPos) == 12);
 
-// Bedrock 1.26.6x uses the one-position ActorRenderDispatcher::render overload.
-// The camera target is read from BaseActorRenderContext::Impl; its layout is
-// described by LeviLamina's 1.26.66 client headers.
+// The actor-render signature is scanned in the executable libminecraftpe.so mapping.
+// The target is accepted only when the pattern has exactly one match. Context layout
+// and vtable shape remain version-sensitive and must be confirmed in the target game.
 using ActorRenderFn = void (*)(void *, void *, void *, const GameVec3 *,
                                const GameVec2 *, bool);
 using BlockEntityWithinDistanceFn = bool (*)(const void *, const GameVec3 *);
