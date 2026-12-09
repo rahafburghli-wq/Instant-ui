@@ -83,7 +83,7 @@ jobs:
         run: |
           set -euo pipefail
           SO="build/bedrock-sodium-arm64/out/arm64-v8a/libbedrock_sodium.so"
-          PACK="build/bedrock-sodium-arm64/sodium-plus-1.4.3-arm64-v8a.levipack"
+          PACK="build/bedrock-sodium-arm64/sodium-plus-1.5.0-arm64-v8a.levipack"
           test -s "$SO"
           test -s "$PACK"
           readelf -h "$SO" | tee /tmp/sodium-plus-elf.txt
@@ -107,7 +107,7 @@ jobs:
               assert manifest["type"] == "preload-native"
               assert manifest["name"] == "Sodium+"
               assert manifest["icon"] == "icon.png"
-              assert manifest["version"] == "1.4.3", manifest["version"]
+              assert manifest["version"] == "1.5.0", manifest["version"]
               assert manifest["entry"] == "libbedrock_sodium.so"
               patterns = manifest["minecraft_versions"]
               assert patterns == ["1.26.66*"], patterns
@@ -120,8 +120,8 @@ jobs:
       - name: Upload LeviPack
         uses: actions/upload-artifact@v4
         with:
-          name: Sodium-Plus-1.4.3-arm64-v8a
-          path: build/bedrock-sodium-arm64/sodium-plus-1.4.3-arm64-v8a.levipack
+          name: Sodium-Plus-1.5.0-arm64-v8a
+          path: build/bedrock-sodium-arm64/sodium-plus-1.5.0-arm64-v8a.levipack
           if-no-files-found: error
           retention-days: 7
 
@@ -140,20 +140,20 @@ jobs:
       - name: Download Sodium+ artifact
         uses: actions/download-artifact@v4
         with:
-          name: Sodium-Plus-1.4.3-arm64-v8a
+          name: Sodium-Plus-1.5.0-arm64-v8a
           path: release-assets
       - name: Verify both release assets
         shell: bash
         run: |
           set -euo pipefail
           test -s release-assets/InstantUI-Bedrock-1.26.66.mcpack
-          test -s release-assets/sodium-plus-1.4.3-arm64-v8a.levipack
+          test -s release-assets/sodium-plus-1.5.0-arm64-v8a.levipack
           ls -lh release-assets
       - name: Publish GitHub release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: sodium-plus-1.4.3-bedrock-1.26.66
-          name: Sodium+ 1.4.3 — Bedrock 1.26.66
+          tag_name: sodium-plus-1.5.0-bedrock-1.26.66
+          name: Sodium+ 1.5.0 — Bedrock 1.26.66
           target_commitish: main
           draft: false
           prerelease: false
@@ -161,13 +161,13 @@ jobs:
           overwrite_files: true
           files: |
             release-assets/InstantUI-Bedrock-1.26.66.mcpack
-            release-assets/sodium-plus-1.4.3-arm64-v8a.levipack
+            release-assets/sodium-plus-1.5.0-arm64-v8a.levipack
           body: |
-            ## Sodium+ 1.4.3 for Minecraft Bedrock 1.26.66
+            ## Sodium+ 1.5.0 for Minecraft Bedrock 1.26.66
 
             This release includes both installable files:
 
-            - Sodium+ ARM64 LeviPack — Android device-aware maximum-FPS profile, Android render-thread performance hints when supported, adaptive memory/stutter guard, low-overhead program/texture binding caches, VSync-off on Balanced/Maximum-FPS tiers, editable VSync, plus Volt-style native Chunk LOD (1–22 chunks) and Tight Fog (1–22 chunks, fixed two-chunk fade).
+            - Sodium+ ARM64 LeviPack — Android device-aware maximum-FPS profile, Android render-thread performance hints when supported, adaptive memory/stutter guard, low-overhead program/texture binding caches, VSync-off on Balanced/Maximum-FPS tiers, editable VSync, native Chunk LOD and Tight Fog, and an integrated FrameGen tab with an optional second blended present when the native frame rate is at or below half the selected 60/90/120 Hz target. It does not cap source FPS; above half the target it passes through unchanged. The effect is a simple temporal cross-fade, not motion-vector optical flow.
             - Instant UI mcpack — zeros supported screen/container transition timings and the loading-bar animation timing.
 
             ### Install
@@ -175,6 +175,6 @@ jobs:
             2. Enable Sodium+ and check its Automatic optimization category.
             3. Import the .mcpack into Minecraft and activate it in Global Resources.
 
-            The GL state caches are experimental and skip only duplicate binding calls after tracking the current context and object deletions. Chunk LOD uses the Bedrock 1.26.6X camera's native mFarChunksDistance setting and built-in Low terrain LOD. Tight Fog edits the native FogDistanceSetting with a two-chunk fade and leaves water/lava/powder-snow fog native. No old Volt shader/material files are injected; the later Volt crash report identifies that stale material replacement as a terrain-corruption source. The entity and block-entity render-distance tab is removed. Buffer, vertex-array and framebuffer hooks are omitted from the hot path, and the FPS HUD is off by default. Android ADPF hints target the EGL present thread when the NDK API is available. The memory/stutter guard watches PSI or MemAvailable and temporarily lowers terrain LOD; it does not forcibly free Minecraft-owned memory or use CPU affinity locks. The resource pack removes supported UI animation delays; it does not speed up world generation, networking or game startup. The release build and package checks do not replace an in-game device test.
+            The GL state caches are experimental and skip only duplicate binding calls after tracking the current context and object deletions. Chunk LOD uses the Bedrock 1.26.6X camera's native mFarChunksDistance setting and built-in Low terrain LOD. Tight Fog edits the native FogDistanceSetting with a two-chunk fade and leaves water/lava/powder-snow fog native. No old Volt shader/material files are injected; the later Volt crash report identifies that stale material replacement as a terrain-corruption source. The entity and block-entity render-distance tab is removed. Buffer, vertex-array and framebuffer hooks are omitted from the hot path, and the FPS HUD is off by default. The separate FrameGen pack is not bundled, so its persistent floating Java control is absent; the integrated FrameGen settings live inside Sodium+. Android ADPF hints target the EGL present thread when the NDK API is available. The memory/stutter guard watches PSI or MemAvailable and temporarily lowers terrain LOD; it does not forcibly free Minecraft-owned memory or use CPU affinity locks. The resource pack removes supported UI animation delays; it does not speed up world generation, networking or game startup. The release build and package checks do not replace an in-game device test.
 
             Built for Android ARM64 and Bedrock 1.26.66.

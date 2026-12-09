@@ -23,6 +23,7 @@
 #include <string>
 #include <string_view>
 #include <thread>
+#include <utility>
 
 #include <pl/ModMenu.hpp>
 #include <pl/memory/Hook.hpp>
@@ -127,6 +128,10 @@ std::atomic<bool> gPerformanceHintEnabled{true};
 std::atomic<bool> gPerformanceHintApiReady{false};
 std::atomic<bool> gPerformanceHintReady{false};
 std::atomic<std::int32_t> gPerformanceHintThreadId{0};
+std::atomic<bool> gFrameGenEnabled{true};
+std::atomic<int> gFrameGenTargetHz{120};
+std::atomic<int> gFrameGenBlendPercent{50};
+std::atomic<bool> gFrameGenActive{false};
 
 void *gOriginalSwapBuffers{};
 void *gOriginalSwapInterval{};
@@ -213,6 +218,24 @@ thread_local EGLDisplay tCurrentDisplay{EGL_NO_DISPLAY};
 thread_local EGLSurface tCurrentDrawSurface{EGL_NO_SURFACE};
 thread_local EGLDisplay tIntervalDisplay{EGL_NO_DISPLAY};
 thread_local EGLSurface tIntervalSurface{EGL_NO_SURFACE};
+
+struct FrameGenPipeline {
+    EGLContext context{EGL_NO_CONTEXT};
+    EGLint width{};
+    EGLint height{};
+    GLuint program{};
+    GLuint vertexArray{};
+    GLuint previousTexture{};
+    GLuint currentTexture{};
+    GLint previousSampler{-1};
+    GLint currentSampler{-1};
+    GLint blendUniform{-1};
+    bool ready{};
+    bool unavailable{};
+    bool hasPrevious{};
+};
+thread_local FrameGenPipeline tFrameGen;
+
 thread_local EGLint tRequestedSwapInterval{1};
 thread_local EGLint tAppliedSwapInterval{std::numeric_limits<EGLint>::min()};
 thread_local bool tHasRequestedSwapInterval{false};
@@ -354,6 +377,13 @@ int parseChunkDistance(std::string_view value, int fallback) {
     const auto result = std::from_chars(value.data(), value.data() + value.size(), parsed);
     if (result.ec != std::errc{} || result.ptr != value.data() + value.size()) return fallback;
     return std::clamp(parsed, 1, 92);
+}
+
+int parseIntegerSetting(std::string_view value, int fallback) {
+    int parsed = fallback;
+    const auto result = std::from_chars(value.data(), value.data() + value.size(), parsed);
+    if (result.ec != std::errc{} || result.ptr != value.data() + value.size()) return fallback;
+    return parsed;
 }
 
 template <typename Function>
@@ -526,13 +556,312 @@ void levelRendererPlayerRecalculateRenderDistanceDetour(void *camera,
     applyChunkLod(camera);
 }
 
+
+struct FrameGenGlState {
+    GLint program{};
+    GLint vertexArray{};
+    GLint activeTexture{};
+    GLint texture0{};
+    GLint texture1{};
+    GLint drawFramebuffer{};
+    GLint readFramebuffer{};
+    GLint viewport[4]{};
+    GLint scissorBox[4]{};
+    GLboolean blend{};
+    GLboolean depthTest{};
+    GLboolean scissorTest{};
+    GLboolean cullFace{};
+    GLboolean stencilTest{};
+    GLboolean colorMask[4]{};
+    GLboolean depthMask{};
+};
+
+void captureFrameGenGlState(FrameGenGlState &state) {
+    glGetIntegerv(GL_CURRENT_PROGRAM, &state.program);
+    glGetIntegerv(GL_VERTEX_ARRAY_BINDING, &state.vertexArray);
+    glGetIntegerv(GL_ACTIVE_TEXTURE, &state.activeTexture);
+    glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &state.drawFramebuffer);
+    glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &state.readFramebuffer);
+    glGetIntegerv(GL_VIEWPORT, state.viewport);
+    glGetIntegerv(GL_SCISSOR_BOX, state.scissorBox);
+    glGetBooleanv(GL_COLOR_WRITEMASK, state.colorMask);
+    glGetBooleanv(GL_DEPTH_WRITEMASK, &state.depthMask);
+    state.blend = glIsEnabled(GL_BLEND);
+    state.depthTest = glIsEnabled(GL_DEPTH_TEST);
+    state.scissorTest = glIsEnabled(GL_SCISSOR_TEST);
+    state.cullFace = glIsEnabled(GL_CULL_FACE);
+    state.stencilTest = glIsEnabled(GL_STENCIL_TEST);
+
+    glActiveTexture(GL_TEXTURE0);
+    glGetIntegerv(GL_TEXTURE_BINDING_2D, &state.texture0);
+    glActiveTexture(GL_TEXTURE1);
+    glGetIntegerv(GL_TEXTURE_BINDING_2D, &state.texture1);
+    glActiveTexture(static_cast<GLenum>(state.activeTexture));
+}
+
+void restoreFrameGenGlState(const FrameGenGlState &state) {
+    glBindFramebuffer(GL_DRAW_FRAMEBUFFER, static_cast<GLuint>(state.drawFramebuffer));
+    glBindFramebuffer(GL_READ_FRAMEBUFFER, static_cast<GLuint>(state.readFramebuffer));
+    glViewport(state.viewport[0], state.viewport[1], state.viewport[2], state.viewport[3]);
+    glScissor(state.scissorBox[0], state.scissorBox[1],
+              state.scissorBox[2], state.scissorBox[3]);
+    glColorMask(state.colorMask[0], state.colorMask[1],
+                state.colorMask[2], state.colorMask[3]);
+    glDepthMask(state.depthMask);
+    if (state.blend) glEnable(GL_BLEND); else glDisable(GL_BLEND);
+    if (state.depthTest) glEnable(GL_DEPTH_TEST); else glDisable(GL_DEPTH_TEST);
+    if (state.scissorTest) glEnable(GL_SCISSOR_TEST); else glDisable(GL_SCISSOR_TEST);
+    if (state.cullFace) glEnable(GL_CULL_FACE); else glDisable(GL_CULL_FACE);
+    if (state.stencilTest) glEnable(GL_STENCIL_TEST); else glDisable(GL_STENCIL_TEST);
+
+    glActiveTexture(GL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_2D, static_cast<GLuint>(state.texture0));
+    glActiveTexture(GL_TEXTURE1);
+    glBindTexture(GL_TEXTURE_2D, static_cast<GLuint>(state.texture1));
+    glActiveTexture(static_cast<GLenum>(state.activeTexture));
+    glBindVertexArray(static_cast<GLuint>(state.vertexArray));
+    glUseProgram(static_cast<GLuint>(state.program));
+}
+
+GLuint compileFrameGenShader(GLenum type, const char *source) {
+    const GLuint shader = glCreateShader(type);
+    if (!shader) return 0;
+    glShaderSource(shader, 1, &source, nullptr);
+    glCompileShader(shader);
+    GLint compiled = GL_FALSE;
+    glGetShaderiv(shader, GL_COMPILE_STATUS, &compiled);
+    if (compiled != GL_TRUE) {
+        glDeleteShader(shader);
+        return 0;
+    }
+    return shader;
+}
+
+void deleteFrameGenObjects() {
+    if (tFrameGen.program) glDeleteProgram(tFrameGen.program);
+    if (tFrameGen.vertexArray) glDeleteVertexArrays(1, &tFrameGen.vertexArray);
+    const GLuint textures[] = {tFrameGen.previousTexture, tFrameGen.currentTexture};
+    if (textures[0] || textures[1]) glDeleteTextures(2, textures);
+}
+
+bool ensureFrameGenPipeline(EGLContext context, EGLint width, EGLint height) {
+    if (tFrameGen.context != EGL_NO_CONTEXT &&
+        (tFrameGen.context != context || tFrameGen.width != width ||
+         tFrameGen.height != height)) {
+        if (tFrameGen.context == context) deleteFrameGenObjects();
+        tFrameGen = {};
+    }
+    if (tFrameGen.ready) return true;
+    if (tFrameGen.unavailable) return false;
+
+    tFrameGen.context = context;
+    tFrameGen.width = width;
+    tFrameGen.height = height;
+
+    static constexpr char vertexSource[] = R"GLSL(#version 300 es
+out vec2 vUv;
+void main() {
+    vec2 p = gl_VertexID == 0 ? vec2(-1.0, -1.0) :
+             (gl_VertexID == 1 ? vec2(3.0, -1.0) : vec2(-1.0, 3.0));
+    vUv = p * 0.5 + 0.5;
+    gl_Position = vec4(p, 0.0, 1.0);
+}
+)GLSL";
+    static constexpr char fragmentSource[] = R"GLSL(#version 300 es
+precision mediump float;
+in vec2 vUv;
+uniform sampler2D uPrevious;
+uniform sampler2D uCurrent;
+uniform float uBlend;
+out vec4 outColor;
+void main() {
+    outColor = mix(texture(uPrevious, vUv), texture(uCurrent, vUv), uBlend);
+}
+)GLSL";
+
+    const GLuint vertexShader = compileFrameGenShader(GL_VERTEX_SHADER, vertexSource);
+    const GLuint fragmentShader = compileFrameGenShader(GL_FRAGMENT_SHADER, fragmentSource);
+    if (!vertexShader || !fragmentShader) {
+        if (vertexShader) glDeleteShader(vertexShader);
+        if (fragmentShader) glDeleteShader(fragmentShader);
+        tFrameGen.unavailable = true;
+        return false;
+    }
+
+    tFrameGen.program = glCreateProgram();
+    if (tFrameGen.program) {
+        glAttachShader(tFrameGen.program, vertexShader);
+        glAttachShader(tFrameGen.program, fragmentShader);
+        glLinkProgram(tFrameGen.program);
+    }
+    glDeleteShader(vertexShader);
+    glDeleteShader(fragmentShader);
+
+    GLint linked = GL_FALSE;
+    if (tFrameGen.program) glGetProgramiv(tFrameGen.program, GL_LINK_STATUS, &linked);
+    if (linked != GL_TRUE) {
+        if (tFrameGen.program) glDeleteProgram(tFrameGen.program);
+        tFrameGen.program = 0;
+        tFrameGen.unavailable = true;
+        return false;
+    }
+
+    tFrameGen.previousSampler = glGetUniformLocation(tFrameGen.program, "uPrevious");
+    tFrameGen.currentSampler = glGetUniformLocation(tFrameGen.program, "uCurrent");
+    tFrameGen.blendUniform = glGetUniformLocation(tFrameGen.program, "uBlend");
+    if (tFrameGen.previousSampler < 0 || tFrameGen.currentSampler < 0 ||
+        tFrameGen.blendUniform < 0) {
+        deleteFrameGenObjects();
+        tFrameGen.unavailable = true;
+        return false;
+    }
+
+    glGenVertexArrays(1, &tFrameGen.vertexArray);
+    GLuint textures[2]{};
+    glGenTextures(2, textures);
+    tFrameGen.previousTexture = textures[0];
+    tFrameGen.currentTexture = textures[1];
+    if (!tFrameGen.vertexArray || !tFrameGen.previousTexture ||
+        !tFrameGen.currentTexture) {
+        deleteFrameGenObjects();
+        tFrameGen = {};
+        tFrameGen.context = context;
+        tFrameGen.width = width;
+        tFrameGen.height = height;
+        tFrameGen.unavailable = true;
+        return false;
+    }
+
+    glActiveTexture(GL_TEXTURE0);
+    for (GLuint texture : textures) {
+        glBindTexture(GL_TEXTURE_2D, texture);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, width, height, 0,
+                     GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+    }
+    tFrameGen.ready = true;
+    return true;
+}
+
+bool drawFrameGenMix(float blend) {
+    if (!tFrameGen.ready) return false;
+    glBindFramebuffer(GL_DRAW_FRAMEBUFFER, 0);
+    glViewport(0, 0, tFrameGen.width, tFrameGen.height);
+    glDisable(GL_BLEND);
+    glDisable(GL_DEPTH_TEST);
+    glDisable(GL_SCISSOR_TEST);
+    glDisable(GL_CULL_FACE);
+    glDisable(GL_STENCIL_TEST);
+    glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+    glDepthMask(GL_FALSE);
+
+    glUseProgram(tFrameGen.program);
+    glActiveTexture(GL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_2D, tFrameGen.previousTexture);
+    glUniform1i(tFrameGen.previousSampler, 0);
+    glActiveTexture(GL_TEXTURE1);
+    glBindTexture(GL_TEXTURE_2D, tFrameGen.currentTexture);
+    glUniform1i(tFrameGen.currentSampler, 1);
+    glUniform1f(tFrameGen.blendUniform, std::clamp(blend, 0.0f, 1.0f));
+    glBindVertexArray(tFrameGen.vertexArray);
+    glDrawArrays(GL_TRIANGLES, 0, 3);
+    return true;
+}
+
+// The extra present is a simple temporal blend, not motion-vector optical flow.
+// It is only attempted when two presents per source frame fit the selected target.
+bool tryFrameGenPresent(EGLDisplay display, EGLSurface surface,
+                        EglSwapBuffersFn original, EGLBoolean &result) {
+    if (!gFrameGenEnabled.load(std::memory_order_relaxed) ||
+        !gModuleEnabled.load(std::memory_order_relaxed)) {
+        tFrameGen.hasPrevious = false;
+        return false;
+    }
+
+    const float sourceFps = gFps.load(std::memory_order_relaxed);
+    const int targetHz = std::clamp(
+        gFrameGenTargetHz.load(std::memory_order_relaxed), 60, 120);
+    if (sourceFps <= 1.0f || sourceFps > static_cast<float>(targetHz) * 0.5f) {
+        tFrameGen.hasPrevious = false;
+        return false;
+    }
+
+    const EGLContext context = eglGetCurrentContext();
+    EGLint width = 0;
+    EGLint height = 0;
+    if (context == EGL_NO_CONTEXT ||
+        eglQuerySurface(display, surface, EGL_WIDTH, &width) != EGL_TRUE ||
+        eglQuerySurface(display, surface, EGL_HEIGHT, &height) != EGL_TRUE ||
+        width <= 0 || height <= 0) {
+        tFrameGen.hasPrevious = false;
+        return false;
+    }
+
+    FrameGenGlState state;
+    captureFrameGenGlState(state);
+    if (state.drawFramebuffer != 0 || state.readFramebuffer != 0) {
+        tFrameGen.hasPrevious = false;
+        return false;
+    }
+
+    if (!ensureFrameGenPipeline(context, width, height)) {
+        restoreFrameGenGlState(state);
+        tFrameGen.hasPrevious = false;
+        return false;
+    }
+
+    glActiveTexture(GL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_2D, tFrameGen.currentTexture);
+    glCopyTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 0, 0, width, height);
+
+    if (!tFrameGen.hasPrevious) {
+        tFrameGen.hasPrevious = true;
+        std::swap(tFrameGen.previousTexture, tFrameGen.currentTexture);
+        restoreFrameGenGlState(state);
+        return false;
+    }
+
+    const float blend = static_cast<float>(
+        gFrameGenBlendPercent.load(std::memory_order_relaxed)) / 100.0f;
+    if (!drawFrameGenMix(blend)) {
+        restoreFrameGenGlState(state);
+        return false;
+    }
+
+    result = original(display, surface);
+    if (result != EGL_TRUE) {
+        restoreFrameGenGlState(state);
+        return true;
+    }
+
+    // Draw the actual game frame into the new back buffer before its present.
+    if (!drawFrameGenMix(1.0f)) {
+        restoreFrameGenGlState(state);
+        result = original(display, surface);
+        return true;
+    }
+    restoreFrameGenGlState(state);
+    result = original(display, surface);
+    if (result == EGL_TRUE) {
+        std::swap(tFrameGen.previousTexture, tFrameGen.currentTexture);
+        gFrameGenActive.store(true, std::memory_order_relaxed);
+    } else {
+        tFrameGen.hasPrevious = false;
+    }
+    return true;
+}
+
 EGLBoolean swapBuffersDetour(EGLDisplay display, EGLSurface surface) {
     const auto original = functionFrom<EglSwapBuffersFn>(gOriginalSwapBuffers);
     if (!original) return EGL_FALSE;
 
     const bool moduleActive = gModuleEnabled.load(std::memory_order_relaxed);
     const bool disableVsync = moduleActive &&
-        gDisableVsync.load(std::memory_order_relaxed);
+        (gDisableVsync.load(std::memory_order_relaxed) ||
+         gFrameGenEnabled.load(std::memory_order_relaxed));
     if (tHasRequestedSwapInterval && tIntervalDisplay == display &&
         tIntervalSurface == surface && gOriginalSwapInterval) {
         const EGLint wanted = disableVsync ? 0 : tRequestedSwapInterval;
@@ -548,6 +877,12 @@ EGLBoolean swapBuffersDetour(EGLDisplay display, EGLSurface surface) {
     if (auto *mod = gMod.load(std::memory_order_acquire)) {
         mod->onPresent();
     }
+    gFrameGenActive.store(false, std::memory_order_relaxed);
+    EGLBoolean frameGenResult = EGL_FALSE;
+    if (moduleActive && tryFrameGenPresent(
+            display, surface, original, frameGenResult)) {
+        return frameGenResult;
+    }
     return original(display, surface);
 }
 
@@ -560,9 +895,10 @@ EGLBoolean swapIntervalDetour(EGLDisplay display, EGLint interval) {
     tRequestedSwapInterval = interval;
     tHasRequestedSwapInterval = tIntervalSurface != EGL_NO_SURFACE;
 
-    const bool disableVsync =
-        gModuleEnabled.load(std::memory_order_relaxed) &&
-        gDisableVsync.load(std::memory_order_relaxed);
+    const bool moduleActive = gModuleEnabled.load(std::memory_order_relaxed);
+    const bool disableVsync = moduleActive &&
+        (gDisableVsync.load(std::memory_order_relaxed) ||
+         gFrameGenEnabled.load(std::memory_order_relaxed));
     const EGLint wanted = disableVsync ? 0 : interval;
     const EGLBoolean result = original(display, wanted);
     if (result == EGL_TRUE) tAppliedSwapInterval = wanted;
@@ -957,6 +1293,18 @@ void onConfigChanged(std::string_view, std::string_view key,
     const bool enabled = parseBool(value);
     if (key == "show_fps") {
         gShowFps.store(enabled, std::memory_order_relaxed);
+    } else if (key == "framegen_enabled") {
+        gFrameGenEnabled.store(enabled, std::memory_order_relaxed);
+        gFrameGenActive.store(false, std::memory_order_relaxed);
+    } else if (key == "framegen_target_hz") {
+        const int parsed = std::clamp(parseIntegerSetting(value, 120), 60, 120);
+        const int snapped = 60 + (((parsed - 60 + 15) / 30) * 30);
+        gFrameGenTargetHz.store(std::clamp(snapped, 60, 120), std::memory_order_relaxed);
+        gFrameGenActive.store(false, std::memory_order_relaxed);
+    } else if (key == "framegen_blend_percent") {
+        gFrameGenBlendPercent.store(
+            std::clamp(parseIntegerSetting(value, 50), 5, 95),
+            std::memory_order_relaxed);
     } else if (key == "disable_vsync") {
         gManualVsyncOverride.store(true, std::memory_order_relaxed);
         gDisableVsync.store(enabled, std::memory_order_relaxed);
@@ -1052,6 +1400,8 @@ void refreshSettingsSchema() {
                     "Manual changes override the matching automatic setting until reset.")
           .category("terrain", "Terrain optimization",
                     "Native terrain LOD and distance-fog controls, without replacing shader or material assets.")
+          .category("framegen", "FrameGen",
+                    "Blended intermediate presents, output target, blend strength and optional FPS HUD.")
           .defaultCategory("automatic");
 
     pl::modmenu::ConfigNodeV2 autoNode;
@@ -1146,12 +1496,64 @@ void refreshSettingsSchema() {
     addInfoNode(schema, "override_status", "automatic", "Control status",
                 overrideStatus);
 
+    pl::modmenu::ConfigNodeV2 frameGenNode;
+    frameGenNode.id = "framegen_enabled";
+    frameGenNode.key = "framegen_enabled";
+    frameGenNode.category = "framegen";
+    frameGenNode.title = "Enable FrameGen";
+    frameGenNode.description = "Presents one blended intermediate frame only when two presents per game frame fit the selected refresh target. It never caps the game's render FPS.";
+    frameGenNode.type = pl::modmenu::ConfigControlTypeV2::Toggle;
+    frameGenNode.defaultValue = "true";
+    frameGenNode.currentValue = gFrameGenEnabled.load(std::memory_order_relaxed) ? "true" : "false";
+    frameGenNode.hasCurrentValue = true;
+    schema.node(std::move(frameGenNode));
+
+    pl::modmenu::ConfigNodeV2 frameGenTarget;
+    frameGenTarget.id = "framegen_target_hz";
+    frameGenTarget.key = "framegen_target_hz";
+    frameGenTarget.category = "framegen";
+    frameGenTarget.title = "FrameGen target refresh";
+    frameGenTarget.description = "Target output cadence. On a 120 Hz display, interpolation is bypassed above 60 source FPS to protect native performance.";
+    frameGenTarget.type = pl::modmenu::ConfigControlTypeV2::SliderInt;
+    frameGenTarget.defaultValue = "120";
+    frameGenTarget.currentValue = std::to_string(gFrameGenTargetHz.load(std::memory_order_relaxed));
+    frameGenTarget.hasCurrentValue = true;
+    frameGenTarget.minValue = "60";
+    frameGenTarget.maxValue = "120";
+    frameGenTarget.step = "30";
+    frameGenTarget.unit = "Hz";
+    schema.node(std::move(frameGenTarget));
+
+    pl::modmenu::ConfigNodeV2 frameGenBlend;
+    frameGenBlend.id = "framegen_blend_percent";
+    frameGenBlend.key = "framegen_blend_percent";
+    frameGenBlend.category = "framegen";
+    frameGenBlend.title = "Interpolation blend";
+    frameGenBlend.description = "Controls the mix toward the next game frame. Higher values favor the current frame; cross-fade ghosting is possible.";
+    frameGenBlend.type = pl::modmenu::ConfigControlTypeV2::SliderInt;
+    frameGenBlend.defaultValue = "50";
+    frameGenBlend.currentValue = std::to_string(gFrameGenBlendPercent.load(std::memory_order_relaxed));
+    frameGenBlend.hasCurrentValue = true;
+    frameGenBlend.minValue = "5";
+    frameGenBlend.maxValue = "95";
+    frameGenBlend.step = "5";
+    frameGenBlend.unit = "%";
+    schema.node(std::move(frameGenBlend));
+
+    const int frameGenTargetHz = gFrameGenTargetHz.load(std::memory_order_relaxed);
+    addInfoNode(schema, "framegen_status", "framegen", "FrameGen status",
+                gFrameGenActive.load(std::memory_order_relaxed)
+                    ? "Intermediate + game presents are active on this render thread."
+                    : ("Pass-through until game FPS is at or below " +
+                       std::to_string(frameGenTargetHz / 2) +
+                       " FPS. The effect is temporal blending, not motion-vector optical flow."));
+
     pl::modmenu::ConfigNodeV2 fpsNode;
     fpsNode.id = "show_fps";
     fpsNode.key = "show_fps";
-    fpsNode.category = "manual";
-    fpsNode.title = "FPS / frame-time HUD";
-    fpsNode.description = "Show the in-game performance overlay.";
+    fpsNode.category = "framegen";
+    fpsNode.title = "Game FPS / FrameGen HUD";
+    fpsNode.description = "Show native game FPS and the FrameGen present rate when interpolation is active.";
     fpsNode.type = pl::modmenu::ConfigControlTypeV2::Toggle;
     fpsNode.defaultValue = "false";
     fpsNode.currentValue = gShowFps.load(std::memory_order_relaxed) ? "true" : "false";
@@ -1693,9 +2095,12 @@ void BedrockSodiumMod::refreshOverlay() {
         detail::gFramebufferBindCacheReady.load(std::memory_order_relaxed);
     char overlayText[256]{};
     if (fps > 0.0f) {
+        const bool generated = detail::gFrameGenActive.load(std::memory_order_relaxed);
+        const float presentedRate = generated ? fps * 2.0f : fps;
         std::snprintf(overlayText, sizeof(overlayText),
-                      "Sodium+ | %.0f FPS | %.2f ms | GL skips P/T/B/V/F: %llu/%llu/%llu/%llu/%llu | %s",
-                      fps, frameMs, static_cast<unsigned long long>(programSkips),
+                      "Sodium+ | Game %.0f FPS | Presents %.0f/s%s | %.2f ms | GL skips P/T/B/V/F: %llu/%llu/%llu/%llu/%llu | %s",
+                      fps, presentedRate, generated ? " (FrameGen)" : "",
+                      frameMs, static_cast<unsigned long long>(programSkips),
                       static_cast<unsigned long long>(textureSkips),
                       static_cast<unsigned long long>(bufferSkips),
                       static_cast<unsigned long long>(vertexArraySkips),
