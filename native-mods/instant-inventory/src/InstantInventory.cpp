@@ -208,6 +208,7 @@ void loopbackSendToServerDetour(void* sender, Packet& packet) {
     }
 
     if (id == kContainerClosePacketId &&
+        networkSystem == gNetworkSystem.load(std::memory_order_acquire) &&
         bytes[48] == kInventoryContainerId &&
         bytes[49] == kInventoryContainerType) {
         bool consumeLocalClose = false;
@@ -253,7 +254,6 @@ void networkSystemSendDetour(
         return;
     }
 
-    gNetworkSystem.store(networkSystem, std::memory_order_release);
     const int id = packetId(&packet);
     const auto* bytes = reinterpret_cast<const std::uint8_t*>(&packet);
 
@@ -266,8 +266,9 @@ void networkSystemSendDetour(
 
         if (!alreadyOpen) {
             gNetworkIdentifier.store(const_cast<void*>(networkIdentifier), std::memory_order_release);
-            gRecipientSubId.store(recipientSubId, std::memory_order_release);
             if (openLocalInventory()) {
+                gNetworkSystem.store(networkSystem, std::memory_order_release);
+                gRecipientSubId.store(recipientSubId, std::memory_order_release);
                 gSendPath.store(2, std::memory_order_release);
                 std::lock_guard<std::mutex> lock(gInventoryStateMutex);
                 gLocalInventoryOpen = true;
@@ -320,6 +321,9 @@ void startGameDispatcherDetour(void* dispatcher, const void* source,
     if (gEnabled.load(std::memory_order_acquire)) {
         gNetEventCallback.store(callback, std::memory_order_release);
         gNetworkIdentifier.store(const_cast<void*>(source), std::memory_order_release);
+        gNetworkSystem.store(nullptr, std::memory_order_release);
+        gRecipientSubId.store(0, std::memory_order_release);
+        gSendPath.store(0, std::memory_order_release);
 
         std::lock_guard<std::mutex> lock(gInventoryStateMutex);
         gLocalInventoryOpen = false;
