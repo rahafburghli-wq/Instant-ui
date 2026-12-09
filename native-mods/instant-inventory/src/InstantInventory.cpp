@@ -503,7 +503,7 @@ InstantInventoryMod::InstantInventoryMod()
 
 bool InstantInventoryMod::load() {
     mSelf.getLogger().info(
-        "Instant Inventory 0.1.3 loaded for ARM64 / Minecraft Bedrock 1.26.66");
+        "Instant Inventory 0.1.4 loaded for ARM64 / Minecraft Bedrock 1.26.66");
     return true;
 }
 
@@ -678,6 +678,9 @@ bool InstantInventoryMod::tryInstallGameHooks() {
 
     if (!ready) {
         removeGameHooks();
+        // Keep the failed-attempt state set: the delayed EGL watcher must not
+        // rescan all of libminecraftpe.so on every frame after a hook failure.
+        mResolutionAttempted.store(true, std::memory_order_release);
         gPacketFactory.store(nullptr, std::memory_order_release);
         gInteractPacketVtable.store(nullptr, std::memory_order_release);
         gContainerClosePacketVtable.store(nullptr, std::memory_order_release);
@@ -693,8 +696,17 @@ bool InstantInventoryMod::tryInstallGameHooks() {
 }
 
 bool InstantInventoryMod::onSwapBuffers() {
-    if (!gEnabled.load(std::memory_order_acquire)) return false;
-    return tryInstallGameHooks();
+    if (!gEnabled.load(std::memory_order_acquire)) return true;
+    if (tryInstallGameHooks()) return true;
+
+    // If the game library is present but its signatures/hooks are incompatible,
+    // disable this feature and detach the watcher instead of retrying the scan
+    // on every rendered frame. Vanilla behavior remains untouched.
+    if (mResolutionAttempted.load(std::memory_order_acquire)) {
+        gEnabled.store(false, std::memory_order_release);
+        return true;
+    }
+    return false;
 }
 
 void InstantInventoryMod::releaseEglWatcher() {
