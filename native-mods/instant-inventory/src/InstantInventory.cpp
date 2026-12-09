@@ -35,7 +35,7 @@ struct Packet;
 using PacketFactory = std::shared_ptr<Packet> (*)(int);
 using PacketGetIdFn = int (*)(const void*);
 using SendToServerFn = void (*)(void*, Packet&);
-using HandlerFn = void (*)(void*, const void*, const void*);
+using HandlerDispatcherFn = void (*)(void*, const void*, void*, std::shared_ptr<Packet>&);
 using EglSwapBuffersFn = EGLBoolean (*)(EGLDisplay, EGLSurface);
 
 std::atomic<InstantInventoryMod*> gMod{nullptr};
@@ -68,6 +68,20 @@ int packetId(const void* packet) {
     if (!vtable || !vtable[2]) return -1;
     const auto getId = functionFrom<PacketGetIdFn>(vtable[2]);
     return getId(packet);
+}
+
+void* packetDispatcher(const std::shared_ptr<Packet>& packet) {
+    if (!packet) return nullptr;
+    const auto* bytes = reinterpret_cast<const std::uint8_t*>(packet.get());
+    // Packet::mHandler follows the 16-byte aligned receive timepoint at offset 24.
+    return *reinterpret_cast<void* const*>(bytes + 32);
+}
+
+void* dispatcherHandleFunction(void* dispatcher) {
+    if (!dispatcher) return nullptr;
+    auto** vtable = *reinterpret_cast<void***>(dispatcher);
+    // IPacketHandlerDispatcher declares a virtual destructor followed by handle().
+    return vtable ? vtable[2] : nullptr;
 }
 
 bool isInventoryContainer(const void* packet) {
@@ -103,7 +117,7 @@ bool openLocalInventory() {
     const auto factory = gPacketFactory.load(std::memory_order_acquire);
     const auto callback = gNetEventCallback.load(std::memory_order_acquire);
     const auto networkIdentifier = gNetworkIdentifier.load(std::memory_order_acquire);
-    const auto originalOpen = functionFrom<HandlerFn>(gOriginalContainerOpenHandler);
+    const auto originalOpen = functionFrom<HandlerDispatcherFn>(gOriginalContainerOpenHandler);
 
     if (!factory || !callback || !networkIdentifier || !originalOpen) return false;
 
@@ -119,9 +133,13 @@ bool openLocalInventory() {
     const std::int64_t invalidEntityId = -1;
     std::memcpy(bytes + 64, &invalidEntityId, sizeof(invalidEntityId));
 
-    // Invoke the game's real LegacyClientNetworkHandler inventory-open path locally.
-    // The original method is used so the incoming-server-packet detour is bypassed.
-    originalOpen(callback, networkIdentifier, openPacket.get());
+    void* dispatcher = packetDispatcher(openPacket);
+    if (!dispatcher) return false;
+
+    // Run the ContainerOpen packet's own engine dispatcher locally. This reaches
+    // the game's normal NetEventCallback::handle(ContainerOpenPacket) implementation.
+    // Use the saved original dispatcher to bypass the server-response interception.
+    originalOpen(dispatcher, networkIdentifier, callback, openPacket);
     return true;
 }
 
@@ -190,9 +208,10 @@ void sendToServerDetour(void* sender, Packet& packet) {
     original(sender, packet);
 }
 
-void startGameHandlerDetour(void* self, const void* source, const void* packet) {
+void startGameDispatcherDetour(void* dispatcher, const void* source,
+                               void* callback, std::shared_ptr<Packet>& packet) {
     if (gEnabled.load(std::memory_order_acquire)) {
-        gNetEventCallback.store(self, std::memory_order_release);
+        gNetEventCallback.store(callback, std::memory_order_release);
         gNetworkIdentifier.store(const_cast<void*>(source), std::memory_order_release);
 
         std::lock_guard<std::mutex> lock(gInventoryStateMutex);
@@ -202,23 +221,25 @@ void startGameHandlerDetour(void* self, const void* source, const void* packet) 
         gServerContainerType = static_cast<std::int8_t>(kInventoryContainerType);
     }
 
-    const auto original = functionFrom<HandlerFn>(gOriginalStartGameHandler);
-    if (original) original(self, source, packet);
+    const auto original = functionFrom<HandlerDispatcherFn>(gOriginalStartGameHandler);
+    if (original) original(dispatcher, source, callback, packet);
 }
 
-void containerOpenHandlerDetour(void* self, const void* source, const void* packet) {
-    const auto original = functionFrom<HandlerFn>(gOriginalContainerOpenHandler);
+void containerOpenDispatcherDetour(void* dispatcher, const void* source,
+                                   void* callback, std::shared_ptr<Packet>& packet) {
+    const auto original = functionFrom<HandlerDispatcherFn>(gOriginalContainerOpenHandler);
     if (!original) return;
 
-    if (!gEnabled.load(std::memory_order_acquire) || !isInventoryContainer(packet)) {
-        original(self, source, packet);
+    if (!gEnabled.load(std::memory_order_acquire) ||
+        !packet || !isInventoryContainer(packet.get())) {
+        original(dispatcher, source, callback, packet);
         return;
     }
 
-    gNetEventCallback.store(self, std::memory_order_release);
+    gNetEventCallback.store(callback, std::memory_order_release);
     gNetworkIdentifier.store(const_cast<void*>(source), std::memory_order_release);
 
-    const auto* bytes = static_cast<const std::uint8_t*>(packet);
+    const auto* bytes = reinterpret_cast<const std::uint8_t*>(packet.get());
     const int containerId = static_cast<std::int8_t>(bytes[48]);
     const int containerType = static_cast<std::int8_t>(bytes[49]);
 
@@ -250,19 +271,20 @@ void containerOpenHandlerDetour(void* self, const void* source, const void* pack
         if (sendServerContainerClose(sender, containerId, containerType)) return;
 
         // If a remote close cannot be sent, preserve vanilla handling rather than desync.
-        original(self, source, packet);
+        original(dispatcher, source, callback, packet);
         return;
     }
 
     original(self, source, packet);
 }
 
-void containerCloseHandlerDetour(void* self, const void* source, const void* packet) {
-    const auto original = functionFrom<HandlerFn>(gOriginalContainerCloseHandler);
+void containerCloseDispatcherDetour(void* dispatcher, const void* source,
+                                    void* callback, std::shared_ptr<Packet>& packet) {
+    const auto original = functionFrom<HandlerDispatcherFn>(gOriginalContainerCloseHandler);
     if (!original) return;
 
     if (gEnabled.load(std::memory_order_acquire) && packet) {
-        const auto* bytes = static_cast<const std::uint8_t*>(packet);
+        const auto* bytes = reinterpret_cast<const std::uint8_t*>(packet.get());
         const int containerId = static_cast<std::int8_t>(bytes[48]);
         const int containerType = static_cast<std::int8_t>(bytes[49]);
 
@@ -275,7 +297,7 @@ void containerCloseHandlerDetour(void* self, const void* source, const void* pac
         }
     }
 
-    original(self, source, packet);
+    original(dispatcher, source, callback, packet);
 }
 
 EGLBoolean swapBuffersDetour(EGLDisplay display, EGLSurface surface) {
@@ -387,46 +409,57 @@ bool InstantInventoryMod::tryInstallGameHooks() {
 
     if (mResolutionAttempted.exchange(true, std::memory_order_acq_rel)) return false;
 
-    const auto resolveVtable = [](std::string_view typeName, std::size_t slot) -> void* {
-        const auto address = pl::memory::resolveVtableFunction(
-            typeName, slot, kGameLibraryName);
-        return reinterpret_cast<void*>(address);
-    };
-
-    // Slot numbers follow the current client NetEventCallback virtual declaration order:
-    // StartGame=38, ContainerOpen=80, ContainerClose=81. Its virtual destructor is
-    // declared after onPlayerReady, so it contributes one extra vtable entry here.
-    void* sendToServer = resolveVtable("20LoopbackPacketSender", 5);
-    void* startGameHandler = resolveVtable("26LegacyClientNetworkHandler", 38);
-    void* containerOpenHandler = resolveVtable("26LegacyClientNetworkHandler", 80);
-    void* containerCloseHandler = resolveVtable("26LegacyClientNetworkHandler", 81);
     const auto factoryAddress = pl::memory::resolveSignature(
         kFactorySignature, kGameLibraryName);
-
-    if (!sendToServer || !startGameHandler || !containerOpenHandler ||
-        !containerCloseHandler || !factoryAddress) {
-        mSelf.getLogger().error(
-            "Hook resolution failed (send={}, start={}, open={}, close={}, factory={})",
-            sendToServer != nullptr, startGameHandler != nullptr,
-            containerOpenHandler != nullptr, containerCloseHandler != nullptr,
-            factoryAddress != 0);
+    if (!factoryAddress) {
+        mSelf.getLogger().error("MinecraftPackets::createPacket signature not found");
         return false;
     }
 
-    gPacketFactory.store(
-        reinterpret_cast<PacketFactory>(factoryAddress), std::memory_order_release);
+    const auto factory = reinterpret_cast<PacketFactory>(factoryAddress);
+    gPacketFactory.store(factory, std::memory_order_release);
+
+    // Ask Bedrock's own factory for each packet type. Their mHandler fields
+    // contain the exact dispatcher instances selected by the game build.
+    auto startGamePacket = factory(11);
+    auto containerOpenPacket = factory(kContainerOpenPacketId);
+    auto containerClosePacket = factory(kContainerClosePacketId);
+
+    void* startGameDispatcher = packetDispatcher(startGamePacket);
+    void* containerOpenDispatcher = packetDispatcher(containerOpenPacket);
+    void* containerCloseDispatcher = packetDispatcher(containerClosePacket);
+
+    void* startGameFunction = dispatcherHandleFunction(startGameDispatcher);
+    void* containerOpenFunction = dispatcherHandleFunction(containerOpenDispatcher);
+    void* containerCloseFunction = dispatcherHandleFunction(containerCloseDispatcher);
+
+    // LoopbackPacketSender::sendToServer is virtual slot 5 (destructor + four
+    // PacketSender methods before sendToServer) on the ARM64 game ABI.
+    const auto sendToServerAddress = pl::memory::resolveVtableFunction(
+        "20LoopbackPacketSender", 5, kGameLibraryName);
+
+    if (!startGameFunction || !containerOpenFunction || !containerCloseFunction ||
+        !sendToServerAddress) {
+        mSelf.getLogger().error(
+            "Packet dispatcher resolution failed (start={}, open={}, close={}, send={})",
+            startGameFunction != nullptr, containerOpenFunction != nullptr,
+            containerCloseFunction != nullptr, sendToServerAddress != 0);
+        gPacketFactory.store(nullptr, std::memory_order_release);
+        return false;
+    }
 
     mSendToServerHook = pl::memory::HookHandle(
-        sendToServer, reinterpret_cast<void*>(&sendToServerDetour),
+        reinterpret_cast<void*>(sendToServerAddress),
+        reinterpret_cast<void*>(&sendToServerDetour),
         &gOriginalSendToServer);
     mStartGameHandlerHook = pl::memory::HookHandle(
-        startGameHandler, reinterpret_cast<void*>(&startGameHandlerDetour),
+        startGameFunction, reinterpret_cast<void*>(&startGameDispatcherDetour),
         &gOriginalStartGameHandler);
     mContainerOpenHandlerHook = pl::memory::HookHandle(
-        containerOpenHandler, reinterpret_cast<void*>(&containerOpenHandlerDetour),
+        containerOpenFunction, reinterpret_cast<void*>(&containerOpenDispatcherDetour),
         &gOriginalContainerOpenHandler);
     mContainerCloseHandlerHook = pl::memory::HookHandle(
-        containerCloseHandler, reinterpret_cast<void*>(&containerCloseHandlerDetour),
+        containerCloseFunction, reinterpret_cast<void*>(&containerCloseDispatcherDetour),
         &gOriginalContainerCloseHandler);
 
     const bool ready = mSendToServerHook.installed() &&
@@ -439,13 +472,14 @@ bool InstantInventoryMod::tryInstallGameHooks() {
     if (!ready) {
         removeGameHooks();
         gPacketFactory.store(nullptr, std::memory_order_release);
-        mSelf.getLogger().error("One or more Instant Inventory detours failed to install; feature disabled");
+        mSelf.getLogger().error(
+            "One or more Instant Inventory detours failed to install; feature disabled");
         return false;
     }
 
     mGameHooksInstalled.store(true, std::memory_order_release);
     mSelf.getLogger().info(
-        "Instant Inventory hooks installed: local open handler, server-session sync, and packet interception");
+        "Instant Inventory hooks installed through Bedrock packet dispatchers");
     return true;
 }
 
