@@ -65,7 +65,7 @@ jobs:
         run: |
           set -euo pipefail
           SO="build/instant-inventory-arm64/out/arm64-v8a/libinstant_inventory.so"
-          PACK="build/instant-inventory-arm64/instant-inventory-0.1.2-arm64-v8a.levipack"
+          PACK="build/instant-inventory-arm64/instant-inventory-0.1.3-arm64-v8a.levipack"
           test -s "$SO"
           test -s "$PACK"
           readelf -h "$SO" | tee /tmp/instant-inventory-elf.txt
@@ -87,14 +87,14 @@ jobs:
               assert manifest["type"] == "preload-native"
               assert manifest["name"] == "Instant Inventory"
               assert manifest["entry"] == "libinstant_inventory.so"
-              assert manifest["version"] == "0.1.2"
+              assert manifest["version"] == "0.1.3"
               assert manifest["minecraft_versions"] == ["1.26.66*"]
           PY
 
       - name: Upload LeviPack artifact
         uses: actions/upload-artifact@v4
         with:
-          name: Instant-Inventory-0.1.2-Bedrock-1.26.66-arm64-v8a
-          path: build/instant-inventory-arm64/instant-inventory-0.1.2-arm64-v8a.levipack
+          name: Instant-Inventory-0.1.3-Bedrock-1.26.66-arm64-v8a
+          path: build/instant-inventory-arm64/instant-inventory-0.1.3-arm64-v8a.levipack
           if-no-files-found: error
           retention-days: 7

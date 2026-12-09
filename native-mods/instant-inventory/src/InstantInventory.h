@@ -20,7 +20,8 @@ public:
     bool disable();
     bool unload();
 
-    void onSwapBuffers();
+    bool onSwapBuffers();
+    void releaseEglWatcher();
 
 private:
     bool installEglWatcher();

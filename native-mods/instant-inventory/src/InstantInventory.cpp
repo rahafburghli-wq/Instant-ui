@@ -35,7 +35,6 @@ constexpr int kNoContainer = -128;
 // Packet::getId() is the third vtable entry after the two Itanium destructor slots.
 struct Packet;
 using PacketFactory = std::shared_ptr<Packet> (*)(int);
-using PacketGetIdFn = int (*)(const void*);
 using LoopbackSendToServerFn = void (*)(void*, Packet&);
 using NetworkSystemSendFn = void (*)(void*, const void*, const Packet&, std::uint8_t);
 using HandlerDispatcherFn = void (*)(void*, const void*, void*, std::shared_ptr<Packet>&);
@@ -51,6 +50,8 @@ std::atomic<std::uint8_t> gRecipientSubId{0};
 std::atomic<int> gSendPath{0}; // 1 = local LoopbackPacketSender, 2 = remote NetworkSystem
 
 std::atomic<PacketFactory> gPacketFactory{nullptr};
+std::atomic<void*> gInteractPacketVtable{nullptr};
+std::atomic<void*> gContainerClosePacketVtable{nullptr};
 
 void* gOriginalSwapBuffers = nullptr;
 void* gOriginalLoopbackSendToServer = nullptr;
@@ -76,12 +77,12 @@ T functionFrom(void* address) {
     return reinterpret_cast<T>(address);
 }
 
-int packetId(const void* packet) {
+int fastPacketId(const void* packet) {
     if (!packet) return -1;
-    auto** vtable = *reinterpret_cast<void***>(const_cast<void*>(packet));
-    if (!vtable || !vtable[2]) return -1;
-    const auto getId = functionFrom<PacketGetIdFn>(vtable[2]);
-    return getId(packet);
+    const void* vtable = *reinterpret_cast<void* const*>(packet);
+    if (vtable == gInteractPacketVtable.load(std::memory_order_relaxed)) return kInteractPacketId;
+    if (vtable == gContainerClosePacketVtable.load(std::memory_order_relaxed)) return kContainerClosePacketId;
+    return -1;
 }
 
 void* packetDispatcher(const std::shared_ptr<Packet>& packet) {
@@ -221,7 +222,11 @@ void loopbackSendToServerDetour(void* sender, Packet& packet) {
     }
 
     gLoopbackPacketSender.store(sender, std::memory_order_release);
-    const int id = packetId(&packet);
+    const int id = fastPacketId(&packet);
+    if (id != kInteractPacketId && id != kContainerClosePacketId) {
+        original(sender, packet);
+        return;
+    }
     const auto* bytes = reinterpret_cast<const std::uint8_t*>(&packet);
 
     if (id == kInteractPacketId && bytes[48] == kOpenInventoryAction) {
@@ -290,7 +295,11 @@ void networkSystemSendDetour(
         return;
     }
 
-    const int id = packetId(&packet);
+    const int id = fastPacketId(&packet);
+    if (id != kInteractPacketId && id != kContainerClosePacketId) {
+        original(networkSystem, networkIdentifier, packet, recipientSubId);
+        return;
+    }
     const auto* bytes = reinterpret_cast<const std::uint8_t*>(&packet);
 
     if (id == kInteractPacketId && bytes[48] == kOpenInventoryAction) {
@@ -470,12 +479,16 @@ void containerCloseDispatcherDetour(void* dispatcher, const void* source,
 }
 
 EGLBoolean swapBuffersDetour(EGLDisplay display, EGLSurface surface) {
-    if (auto* mod = gMod.load(std::memory_order_acquire)) {
-        mod->onSwapBuffers();
-    }
+    auto* mod = gMod.load(std::memory_order_acquire);
+    const bool hooksReady = mod && mod->onSwapBuffers();
 
     const auto original = functionFrom<EglSwapBuffersFn>(gOriginalSwapBuffers);
-    return original ? original(display, surface) : EGL_FALSE;
+    const EGLBoolean result = original ? original(display, surface) : EGL_FALSE;
+
+    // Release the temporary EGL watcher after the original call has returned.
+    // Once game hooks are ready, this detour must not run on every frame.
+    if (hooksReady && mod) mod->releaseEglWatcher();
+    return result;
 }
 
 } // namespace
@@ -490,7 +503,7 @@ InstantInventoryMod::InstantInventoryMod()
 
 bool InstantInventoryMod::load() {
     mSelf.getLogger().info(
-        "Instant Inventory 0.1.2 loaded for ARM64 / Minecraft Bedrock 1.26.66");
+        "Instant Inventory 0.1.3 loaded for ARM64 / Minecraft Bedrock 1.26.66");
     return true;
 }
 
@@ -525,6 +538,8 @@ bool InstantInventoryMod::disable() {
     gRecipientSubId.store(0, std::memory_order_release);
     gSendPath.store(0, std::memory_order_release);
     gPacketFactory.store(nullptr, std::memory_order_release);
+    gInteractPacketVtable.store(nullptr, std::memory_order_release);
+    gContainerClosePacketVtable.store(nullptr, std::memory_order_release);
     gOriginalLoopbackSendToServer = nullptr;
     gOriginalNetworkSystemSend = nullptr;
     gOriginalStartGameHandler = nullptr;
@@ -602,6 +617,7 @@ bool InstantInventoryMod::tryInstallGameHooks() {
     auto startGamePacket = factory(11);
     auto containerOpenPacket = factory(kContainerOpenPacketId);
     auto containerClosePacket = factory(kContainerClosePacketId);
+    auto interactPacket = factory(kInteractPacketId);
 
     void* startGameDispatcher = packetDispatcher(startGamePacket);
     void* containerOpenDispatcher = packetDispatcher(containerOpenPacket);
@@ -610,6 +626,8 @@ bool InstantInventoryMod::tryInstallGameHooks() {
     void* startGameFunction = dispatcherHandleFunction(startGameDispatcher);
     void* containerOpenFunction = dispatcherHandleFunction(containerOpenDispatcher);
     void* containerCloseFunction = dispatcherHandleFunction(containerCloseDispatcher);
+    void* interactPacketVtable = interactPacket ? *reinterpret_cast<void* const*>(interactPacket.get()) : nullptr;
+    void* containerClosePacketVtable = containerClosePacket ? *reinterpret_cast<void* const*>(containerClosePacket.get()) : nullptr;
 
     // This exact 1.26.66 signature resolves NetworkSystem::send(NetworkIdentifier const&,
     // Packet const&, SubClientId). Unlike LoopbackPacketSender, it is used for remote servers.
@@ -619,6 +637,7 @@ bool InstantInventoryMod::tryInstallGameHooks() {
         "20LoopbackPacketSender", 5, kGameLibraryName);
 
     if (!startGameFunction || !containerOpenFunction || !containerCloseFunction ||
+        !interactPacketVtable || !containerClosePacketVtable ||
         !networkSystemSendAddress || !loopbackSendToServerAddress) {
         mSelf.getLogger().error(
             "Hook resolution failed (start={}, open={}, close={}, NetworkSystem::send={}, Loopback::sendToServer={})",
@@ -629,6 +648,8 @@ bool InstantInventoryMod::tryInstallGameHooks() {
         return false;
     }
 
+    gInteractPacketVtable.store(interactPacketVtable, std::memory_order_release);
+    gContainerClosePacketVtable.store(containerClosePacketVtable, std::memory_order_release);
     mLoopbackSendToServerHook = pl::memory::HookHandle(
         reinterpret_cast<void*>(loopbackSendToServerAddress),
         reinterpret_cast<void*>(&loopbackSendToServerDetour),
@@ -658,6 +679,8 @@ bool InstantInventoryMod::tryInstallGameHooks() {
     if (!ready) {
         removeGameHooks();
         gPacketFactory.store(nullptr, std::memory_order_release);
+        gInteractPacketVtable.store(nullptr, std::memory_order_release);
+        gContainerClosePacketVtable.store(nullptr, std::memory_order_release);
         mSelf.getLogger().error(
             "One or more Instant Inventory detours failed to install; feature disabled");
         return false;
@@ -669,10 +692,17 @@ bool InstantInventoryMod::tryInstallGameHooks() {
     return true;
 }
 
-void InstantInventoryMod::onSwapBuffers() {
-    if (!gEnabled.load(std::memory_order_acquire)) return;
-    if (tryInstallGameHooks()) {
-        // Keep the EGL watcher installed until unload; subsequent calls are a cheap atomic check.
+bool InstantInventoryMod::onSwapBuffers() {
+    if (!gEnabled.load(std::memory_order_acquire)) return false;
+    return tryInstallGameHooks();
+}
+
+void InstantInventoryMod::releaseEglWatcher() {
+    // The original eglSwapBuffers call has already returned when this runs.
+    mSwapBuffersHook.reset();
+    if (mEglLibrary) {
+        dlclose(mEglLibrary);
+        mEglLibrary = nullptr;
     }
 }
 
