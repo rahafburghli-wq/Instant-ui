@@ -208,7 +208,6 @@ void loopbackSendToServerDetour(void* sender, Packet& packet) {
     }
 
     if (id == kContainerClosePacketId &&
-        networkSystem == gNetworkSystem.load(std::memory_order_acquire) &&
         bytes[48] == kInventoryContainerId &&
         bytes[49] == kInventoryContainerType) {
         bool consumeLocalClose = false;
@@ -284,6 +283,7 @@ void networkSystemSendDetour(
     }
 
     if (id == kContainerClosePacketId &&
+        networkSystem == gNetworkSystem.load(std::memory_order_acquire) &&
         bytes[48] == kInventoryContainerId &&
         bytes[49] == kInventoryContainerType) {
         bool consumeLocalClose = false;
