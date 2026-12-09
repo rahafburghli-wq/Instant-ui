@@ -38,8 +38,8 @@ jobs:
       - name: Upload mcpack
         uses: actions/upload-artifact@v4
         with:
-          name: InstantUI-Fast-Bedrock-1.26.66
-          path: dist/InstantUI-Bedrock-1.26.66.mcpack
+          name: InstantUI-Fast-Bedrock-1.26.70
+          path: dist/InstantUI-Bedrock-1.26.70.mcpack
           if-no-files-found: error
           retention-days: 7
 
@@ -83,7 +83,7 @@ jobs:
         run: |
           set -euo pipefail
           SO="build/bedrock-sodium-arm64/out/arm64-v8a/libbedrock_sodium.so"
-          PACK="build/bedrock-sodium-arm64/sodium-plus-2.0.0-arm64-v8a.levipack"
+          PACK="build/bedrock-sodium-arm64/sodium-plus-2.0.1-arm64-v8a.levipack"
           test -s "$SO"
           test -s "$PACK"
           readelf -h "$SO" | tee /tmp/sodium-plus-elf.txt
@@ -107,21 +107,21 @@ jobs:
               assert manifest["type"] == "preload-native"
               assert manifest["name"] == "Sodium+"
               assert manifest["icon"] == "icon.png"
-              assert manifest["version"] == "2.0.0", manifest["version"]
+              assert manifest["version"] == "2.0.1", manifest["version"]
               assert manifest["entry"] == "libbedrock_sodium.so"
               patterns = manifest["minecraft_versions"]
-              assert patterns == ["1.26.66*"], patterns
+              assert patterns == ["1.26.70*"], patterns
               prefix = patterns[0][:-1] if patterns[0].endswith("*") else patterns[0]
-              assert "1.26.66".startswith(prefix)
-              assert "1.26.66.0".startswith(prefix)
-              assert "1.26.66.0-XIAOMI".startswith(prefix)
-              assert not "1.26.67".startswith(prefix)
+              assert "1.26.70".startswith(prefix)
+              assert "1.26.70.0".startswith(prefix)
+              assert "1.26.70.0-XIAOMI".startswith(prefix)
+              assert not "1.26.71".startswith(prefix)
           PY
       - name: Upload LeviPack
         uses: actions/upload-artifact@v4
         with:
-          name: Sodium-Plus-2.0.0-arm64-v8a
-          path: build/bedrock-sodium-arm64/sodium-plus-2.0.0-arm64-v8a.levipack
+          name: Sodium-Plus-2.0.1-arm64-v8a
+          path: build/bedrock-sodium-arm64/sodium-plus-2.0.1-arm64-v8a.levipack
           if-no-files-found: error
           retention-days: 7
 
@@ -202,66 +202,59 @@ jobs:
           retention-days: 7
 
   publish-release:
-    name: Publish release with Instant UI, Sodium+ and Instant Inventory
+    name: Publish release with Instant UI and Sodium+
     runs-on: ubuntu-latest
-    needs: [build-instant-ui, build-sodium-plus, build-instant-inventory]
+    needs: [build-instant-ui, build-sodium-plus]
     permissions:
       contents: write
     steps:
       - name: Download Instant UI artifact
         uses: actions/download-artifact@v4
         with:
-          name: InstantUI-Fast-Bedrock-1.26.66
+          name: InstantUI-Fast-Bedrock-1.26.70
           path: release-assets
       - name: Download Sodium+ artifact
         uses: actions/download-artifact@v4
         with:
-          name: Sodium-Plus-2.0.0-arm64-v8a
-          path: release-assets
-      - name: Download Instant Inventory artifact
-        uses: actions/download-artifact@v4
-        with:
-          name: Instant-Inventory-0.1.3-Bedrock-1.26.66-arm64-v8a
+          name: Sodium-Plus-2.0.1-arm64-v8a
           path: release-assets
       - name: Verify all release assets
         shell: bash
         run: |
           set -euo pipefail
-          test -s release-assets/InstantUI-Bedrock-1.26.66.mcpack
-          test -s release-assets/sodium-plus-2.0.0-arm64-v8a.levipack
-          test -s release-assets/instant-inventory-0.1.3-arm64-v8a.levipack
+          test -s release-assets/InstantUI-Bedrock-1.26.70.mcpack
+          test -s release-assets/sodium-plus-2.0.1-arm64-v8a.levipack
           ls -lh release-assets
       - name: Publish GitHub release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: sodium-plus-2.0.0-bedrock-1.26.66
-          name: Sodium+ 2.0.0 + Instant Inventory 0.1.3 — Bedrock 1.26.66
+          tag_name: sodium-plus-2.0.1-bedrock-1.26.70
+          name: Sodium+ 2.0.1 — Bedrock 1.26.70
           target_commitish: main
           draft: false
           prerelease: false
           make_latest: true
           overwrite_files: true
           files: |
-            release-assets/InstantUI-Bedrock-1.26.66.mcpack
-            release-assets/sodium-plus-2.0.0-arm64-v8a.levipack
-            release-assets/instant-inventory-0.1.3-arm64-v8a.levipack
+            release-assets/InstantUI-Bedrock-1.26.70.mcpack
+            release-assets/sodium-plus-2.0.1-arm64-v8a.levipack
           body: |
-            ## Sodium+ 2.0.0 for Minecraft Bedrock 1.26.66
+            ## Sodium+ 2.0.1 for Minecraft Bedrock 1.26.70
 
-            This release includes three installable files:
+            This release includes two installable files:
 
             - Sodium+ ARM64 LeviPack — Android device-aware maximum-FPS profile, optional program, texture, array-buffer, vertex-array and framebuffer binding caches, editable manual settings, and the green Sodium+ icon.
             - Instant UI mcpack — zeros supported screen/container transition timings and the loading-bar animation timing.
-            - Instant Inventory 0.1.3 ARM64 LeviPack — opens the player inventory locally on the first available UI frame, keeps multiplayer server session synchronization, removes the persistent EGL frame watcher, and filters non-target packets using cached packet vtables.
 
             ### Install
             1. Import the .levipack from LeviLauncher's Mods page.
             2. Enable Sodium+ and check its Automatic optimization category.
-            3. Import the Instant Inventory .levipack from LeviLauncher's Mods page.
-            4. Import the .mcpack into Minecraft and activate it in Global Resources.
+            3. Import the .mcpack into Minecraft and activate it in Global Resources.
 
             The GL state caches are experimental and skip only duplicate binding calls after tracking the current context and object deletions. Disable a cache if you experience rendering glitches. The resource pack removes supported UI animation delays; it does not speed up world generation, networking or game startup.
 
             Restored from the Sodium+ source immediately before the entity and block-entity render-distance slider work. The later FrameGen, terrain LOD/fog, adaptive RAM/stutter guard and Android performance-hint experiments are not included.
 
-            Built for Android ARM64 and Bedrock 1.26.66.
+            The separate Instant Inventory 0.1.3 build remains pinned to Bedrock 1.26.66 and is not included in this 1.26.70 release.
+
+            Built for Android ARM64 and Bedrock 1.26.70.

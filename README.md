@@ -1,6 +1,6 @@
 # Instant UI + Sodium+
 
-Two separate components for Minecraft Bedrock 1.26.66 on LeviLauncher Android:
+Two separate components for Minecraft Bedrock 1.26.70 on LeviLauncher Android:
 
 - Instant UI — resource pack that sets supported UI screen/container transition times and loading-bar animation timing to zero.
 - Sodium+ — native ARM64 LeviPack with device profiling, maximum-FPS presentation mode, redundant program/texture/array-buffer/vertex-array/framebuffer binding caches and editable manual controls.
@@ -18,7 +18,7 @@ This changes UI animation timing only. It does not shorten world loading, networ
 
 Source: native-mods/bedrock-sodium/
 
-GitHub Actions builds sodium-plus-2.0.0-arm64-v8a.levipack for ARM64 and Bedrock 1.26.66. The device scan selects Maximum FPS, Balanced or Conservative based on reported memory and cores. Manual settings remain editable and override subsequent scans until reset.
+GitHub Actions builds sodium-plus-2.0.1-arm64-v8a.levipack for ARM64 and Bedrock 1.26.70. The device scan selects Maximum FPS, Balanced or Conservative based on reported memory and cores. Manual settings remain editable and override subsequent scans until reset.
 
 This v2 release restores the Sodium+ 1.3.1 code snapshot from immediately before entity and block-entity render-distance controls were added. It does not include the later FrameGen, terrain LOD/fog, RAM/stutter guard or Android performance-hint experiments.
 
