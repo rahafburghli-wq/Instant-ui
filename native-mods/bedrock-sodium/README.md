@@ -1,4 +1,4 @@
-# Sodium+ 1.4.1 (ARM64 LeviPack)
+# Sodium+ 1.4.2 (ARM64 LeviPack)
 
 Native Bedrock/LeviLauncher performance mod with device-aware maximum-FPS profiles and editable manual settings.
 
@@ -8,8 +8,8 @@ This is inspired by the goals of Java Edition Sodium, not a byte-for-byte Java r
 
 Sodium+ scans Android manufacturer/model, SoC/board, total RAM and online CPU cores.
 
-- Maximum FPS tier: at least 5 GiB reported RAM and 8 online cores. Enables uncapped presentation (VSync off) and each GL state cache whose full hook set is ready.
-- Balanced tier: at least 4 GiB RAM and 6 online cores. Enables supported GL state caches but keeps normal VSync pacing.
+- Maximum FPS tier: at least 5 GiB reported RAM and 8 online cores. Enables uncapped presentation (VSync off) and supported program/texture caches.
+- Balanced tier: at least 4 GiB RAM and 6 online cores. Also disables VSync to remove a 60/90 FPS VSync ceiling and enables supported program/texture caches.
 - Conservative / unknown: keeps experimental state caches off and preserves normal VSync pacing.
 
 The thresholds account for Android reporting somewhat less usable memory than the advertised RAM. Your Redmi Note 14 4G 6 GB / 8-core model should fall into Maximum FPS if its system reports the expected RAM and cores; check the detected profile shown in Mod Menu.
@@ -18,22 +18,18 @@ The thresholds account for Android reporting somewhat less usable memory than th
 
 - Redundant glUseProgram calls can be skipped while context, link and program deletion hooks remain active.
 - Redundant glActiveTexture and glBindTexture calls can be skipped per active texture unit and supported texture target.
-- Redundant glBindBuffer calls are cached only for GL_ARRAY_BUFFER; all other buffer targets always pass through unchanged.
-- Redundant glBindVertexArray calls can be skipped with context and deletion invalidation.
-- Redundant glBindFramebuffer calls can be skipped while read and draw framebuffer bindings are tracked independently.
-- All state caches are invalidated on context changes and the relevant object deletions. Each cache stays off if its complete hook set does not install.
-- Manual settings can override either cache independently. Disable the texture cache first if textures flicker, appear stale or render incorrectly.
+- Program/texture caches are invalidated on context changes and relevant object deletions. Buffer, vertex-array and framebuffer hooks are not installed in the low-overhead profile to avoid extra detour overhead on frequent binds.
+- Manual settings can override program/texture caches independently. Disable the texture cache first if textures flicker, appear stale or render incorrectly.
 
 These caches are experimental optimizations of redundant state-setting calls, not a replacement for Bedrock's renderer. A GL call being skipped does not guarantee an FPS gain on every world or driver.
 
 ## Manual settings
 
-- FPS / frame-time HUD (turn it off after testing to remove its sampling/overlay work).
+- FPS / frame-time HUD (off by default to avoid overlay/sampling work; turn it on only while measuring).
 - Disable VSync.
 - Skip redundant GL program binds.
 - Skip redundant GL texture binds.
-- Skip redundant GL array-buffer, vertex-array and framebuffer binds.
-- Entity and block-entity render-distance controls remain locked in 1.4.1. Volt's Chunk LOD and Tight Fog controls use separate native camera methods and do not depend on the old entity/block-entity callbacks.
+- Entity and block-entity render-distance controls remain locked in 1.4.2. Volt's Chunk LOD and Tight Fog controls use separate native camera methods and do not depend on the old entity/block-entity callbacks.
 - VSync remains a manual on/off setting.
 - Automatic optimization and a reset button to clear manual overrides.
 
@@ -63,15 +59,15 @@ No absolute function addresses, shader/material asset replacements, server packe
 - LeviLauncher Android native preloader
 - Android NDK 28.2.13676358 (r28c)
 
-GitHub Actions builds sodium-plus-1.4.1-arm64-v8a.levipack.
+GitHub Actions builds sodium-plus-1.4.2-arm64-v8a.levipack.
 
 ## Install and test
 
 1. Remove older Sodium+ versions from LeviLauncher.
-2. Import sodium-plus-1.4.1-arm64-v8a.levipack.
+2. Import sodium-plus-1.4.2-arm64-v8a.levipack.
 3. Enable Sodium+ and check the detected tier in its Automatic optimization category.
 4. Test identical world and render settings before/after; compare average FPS and frame-time, not only peak FPS.
 5. If texture issues appear, disable Skip redundant GL texture binds; if program/shader issues appear, disable Skip redundant GL program binds.
 6. Turn off the FPS HUD after testing to shave off its small overlay/sampling work.
 
-The package target is Bedrock 1.26.66. Entity and block-entity hooks are discovered at runtime and remain fail-closed when their signature or RTTI lookup is unavailable. Their actual 1.26.66 behavior still requires an in-game check; a successful build is not proof that those render-distance sliders work on-device.
+The package target is Bedrock 1.26.66. Entity and block-entity render-distance controls are removed from the UI; no entity-renderer hooks are installed.

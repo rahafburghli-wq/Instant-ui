@@ -78,7 +78,7 @@ constexpr std::string_view ModuleId = "bedrock_sodium.main";
 
 std::atomic<BedrockSodiumMod *> gMod{nullptr};
 std::atomic<bool> gModuleEnabled{true};
-std::atomic<bool> gShowFps{true};
+std::atomic<bool> gShowFps{false};
 std::atomic<bool> gDisableVsync{false};
 std::atomic<bool> gProgramBindCache{false};
 std::atomic<bool> gProgramBindCacheReady{false};
@@ -90,12 +90,8 @@ std::atomic<bool> gVertexArrayBindCache{false};
 std::atomic<bool> gVertexArrayBindCacheReady{false};
 std::atomic<bool> gFramebufferBindCache{false};
 std::atomic<bool> gFramebufferBindCacheReady{false};
-std::atomic<int> gEntityRenderDistanceChunks{8};
-std::atomic<int> gBlockEntityRenderDistanceChunks{8};
-std::atomic<bool> gEntityRenderDistanceHookReady{false};
-std::atomic<bool> gBlockEntityRenderDistanceHookReady{false};
 std::atomic<bool> gChunkLodEnabled{true};
-std::atomic<int> gChunkLodStartChunks{6};
+std::atomic<int> gChunkLodStartChunks{4};
 std::atomic<bool> gTightFogEnabled{false};
 std::atomic<int> gTightFogStartChunks{6};
 std::atomic<bool> gTerrainLodHookReady{false};
@@ -767,22 +763,17 @@ void applyAutomaticProfile() {
         const bool performanceCapable =
             profile.tier == optimizer::Tier::Balanced ||
             profile.tier == optimizer::Tier::High;
-        const bool maximumFps = profile.tier == optimizer::Tier::High;
+        const bool maximumFps = performanceCapable;
         if (!gManualCacheOverride.load(std::memory_order_relaxed)) {
             gProgramBindCache.store(performanceCapable && gProgramBindCacheReady.load(std::memory_order_acquire), std::memory_order_relaxed);
         }
         if (!gManualTextureCacheOverride.load(std::memory_order_relaxed)) {
             gTextureBindCache.store(performanceCapable && gTextureBindCacheReady.load(std::memory_order_acquire), std::memory_order_relaxed);
         }
-        if (!gManualBufferCacheOverride.load(std::memory_order_relaxed)) {
-            gBufferBindCache.store(performanceCapable && gBufferBindCacheReady.load(std::memory_order_acquire), std::memory_order_relaxed);
-        }
-        if (!gManualVertexArrayCacheOverride.load(std::memory_order_relaxed)) {
-            gVertexArrayBindCache.store(performanceCapable && gVertexArrayBindCacheReady.load(std::memory_order_acquire), std::memory_order_relaxed);
-        }
-        if (!gManualFramebufferCacheOverride.load(std::memory_order_relaxed)) {
-            gFramebufferBindCache.store(performanceCapable && gFramebufferBindCacheReady.load(std::memory_order_acquire), std::memory_order_relaxed);
-        }
+        // Avoid buffer/VAO/FBO detours in the hot render path.
+        gBufferBindCache.store(false, std::memory_order_relaxed);
+        gVertexArrayBindCache.store(false, std::memory_order_relaxed);
+        gFramebufferBindCache.store(false, std::memory_order_relaxed);
         if (!gManualVsyncOverride.load(std::memory_order_relaxed)) {
             gDisableVsync.store(maximumFps, std::memory_order_relaxed);
         }
@@ -819,10 +810,6 @@ void onConfigChanged(std::string_view, std::string_view key,
         gManualFramebufferCacheOverride.store(true, std::memory_order_relaxed);
         gFramebufferBindCache.store(enabled && gFramebufferBindCacheReady.load(std::memory_order_acquire), std::memory_order_relaxed);
         invalidateGlStateCaches();
-    } else if (key == "entity_render_distance_chunks") {
-        gEntityRenderDistanceChunks.store(parseChunkDistance(value, 8), std::memory_order_relaxed);
-    } else if (key == "block_entity_render_distance_chunks") {
-        gBlockEntityRenderDistanceChunks.store(parseChunkDistance(value, 8), std::memory_order_relaxed);
     } else if (key == "chunk_lod_enabled") {
         gChunkLodEnabled.store(enabled, std::memory_order_relaxed);
     } else if (key == "chunk_lod_start_chunks") {
@@ -889,8 +876,6 @@ void refreshSettingsSchema() {
                     "Detects your Android device and selects a safe performance profile.")
           .category("manual", "Manual settings",
                     "Manual changes override the matching automatic setting until reset.")
-          .category("render_distance", "Render distance",
-                    "Set independent in-game render limits for entities and block entities.")
           .category("terrain", "Terrain optimization",
                     "Native terrain LOD and distance-fog controls, without replacing shader or material assets.")
           .defaultCategory("automatic");
@@ -936,13 +921,7 @@ void refreshSettingsSchema() {
         " | Program cache: " +
         (gManualCacheOverride.load(std::memory_order_relaxed) ? "Manual" : "Automatic") +
         " | Texture cache: " +
-        (gManualTextureCacheOverride.load(std::memory_order_relaxed) ? "Manual" : "Automatic") +
-        " | Buffer cache: " +
-        (gManualBufferCacheOverride.load(std::memory_order_relaxed) ? "Manual" : "Automatic") +
-        " | VAO cache: " +
-        (gManualVertexArrayCacheOverride.load(std::memory_order_relaxed) ? "Manual" : "Automatic") +
-        " | FBO cache: " +
-        (gManualFramebufferCacheOverride.load(std::memory_order_relaxed) ? "Manual" : "Automatic");
+        (gManualTextureCacheOverride.load(std::memory_order_relaxed) ? "Manual" : "Automatic");
     addInfoNode(schema, "override_status", "automatic", "Control status",
                 overrideStatus);
 
@@ -953,7 +932,7 @@ void refreshSettingsSchema() {
     fpsNode.title = "FPS / frame-time HUD";
     fpsNode.description = "Show the in-game performance overlay.";
     fpsNode.type = pl::modmenu::ConfigControlTypeV2::Toggle;
-    fpsNode.defaultValue = "true";
+    fpsNode.defaultValue = "false";
     fpsNode.currentValue = gShowFps.load(std::memory_order_relaxed) ? "true" : "false";
     fpsNode.hasCurrentValue = true;
     schema.node(std::move(fpsNode));
@@ -970,43 +949,6 @@ void refreshSettingsSchema() {
     vsyncNode.hasCurrentValue = true;
     schema.node(std::move(vsyncNode));
 
-
-    pl::modmenu::ConfigNodeV2 entityDistanceNode;
-    entityDistanceNode.id = "entity_render_distance_chunks";
-    entityDistanceNode.key = "entity_render_distance_chunks";
-    entityDistanceNode.category = "render_distance";
-    entityDistanceNode.title = "Entity render distance";
-    entityDistanceNode.description = "Temporarily disabled in this stability build; renderer camera data is not verified for Bedrock 1.26.66.";
-    entityDistanceNode.type = pl::modmenu::ConfigControlTypeV2::SliderInt;
-    entityDistanceNode.defaultValue = "8";
-    entityDistanceNode.currentValue = std::to_string(gEntityRenderDistanceChunks.load(std::memory_order_relaxed));
-    entityDistanceNode.hasCurrentValue = true;
-    entityDistanceNode.minValue = "1";
-    entityDistanceNode.maxValue = "92";
-    entityDistanceNode.step = "1";
-    entityDistanceNode.unit = "chunks";
-    entityDistanceNode.disabled = true;
-    schema.node(std::move(entityDistanceNode));
-
-    pl::modmenu::ConfigNodeV2 blockEntityDistanceNode;
-    blockEntityDistanceNode.id = "block_entity_render_distance_chunks";
-    blockEntityDistanceNode.key = "block_entity_render_distance_chunks";
-    blockEntityDistanceNode.category = "render_distance";
-    blockEntityDistanceNode.title = "Block entity render distance";
-    blockEntityDistanceNode.description = "Temporarily disabled in this stability build; block-entity object layout is not verified for Bedrock 1.26.66.";
-    blockEntityDistanceNode.type = pl::modmenu::ConfigControlTypeV2::SliderInt;
-    blockEntityDistanceNode.defaultValue = "8";
-    blockEntityDistanceNode.currentValue = std::to_string(gBlockEntityRenderDistanceChunks.load(std::memory_order_relaxed));
-    blockEntityDistanceNode.hasCurrentValue = true;
-    blockEntityDistanceNode.minValue = "1";
-    blockEntityDistanceNode.maxValue = "92";
-    blockEntityDistanceNode.step = "1";
-    blockEntityDistanceNode.unit = "chunks";
-    blockEntityDistanceNode.disabled = true;
-    schema.node(std::move(blockEntityDistanceNode));
-
-    addInfoNode(schema, "render_distance_status", "render_distance", "Renderer hook status",
-                "Entity renderer: disabled for stability | Block entity renderer: disabled for stability");
 
     const bool terrainLodReady = gTerrainLodHookReady.load(std::memory_order_acquire);
     const bool terrainFogReady = gTerrainFogHookReady.load(std::memory_order_acquire);
@@ -1032,7 +974,7 @@ void refreshSettingsSchema() {
     chunkLodStart.title = "Chunk LOD start";
     chunkLodStart.description = "Switch to the engine's Low terrain LOD after this camera distance.";
     chunkLodStart.type = pl::modmenu::ConfigControlTypeV2::SliderInt;
-    chunkLodStart.defaultValue = "6";
+    chunkLodStart.defaultValue = "4";
     chunkLodStart.currentValue = std::to_string(gChunkLodStartChunks.load(std::memory_order_relaxed));
     chunkLodStart.hasCurrentValue = true;
     chunkLodStart.minValue = "1";
@@ -1102,44 +1044,8 @@ void refreshSettingsSchema() {
     schema.node(std::move(textureNode));
 
 
-    pl::modmenu::ConfigNodeV2 bufferNode;
-    bufferNode.id = "buffer_bind_cache";
-    bufferNode.key = "buffer_bind_cache";
-    bufferNode.category = "manual";
-    bufferNode.title = "Skip redundant GL array-buffer binds";
-    bufferNode.description = "Experimental. Skips duplicate glBindBuffer calls for GL_ARRAY_BUFFER only; other buffer targets always pass through.";
-    bufferNode.type = pl::modmenu::ConfigControlTypeV2::Toggle;
-    bufferNode.defaultValue = "false";
-    bufferNode.currentValue = gBufferBindCache.load(std::memory_order_relaxed) ? "true" : "false";
-    bufferNode.hasCurrentValue = true;
-    schema.node(std::move(bufferNode));
-
-    pl::modmenu::ConfigNodeV2 vertexArrayNode;
-    vertexArrayNode.id = "vertex_array_bind_cache";
-    vertexArrayNode.key = "vertex_array_bind_cache";
-    vertexArrayNode.category = "manual";
-    vertexArrayNode.title = "Skip redundant GL vertex-array binds";
-    vertexArrayNode.description = "Experimental. Skips duplicate glBindVertexArray calls with context and deletion invalidation.";
-    vertexArrayNode.type = pl::modmenu::ConfigControlTypeV2::Toggle;
-    vertexArrayNode.defaultValue = "false";
-    vertexArrayNode.currentValue = gVertexArrayBindCache.load(std::memory_order_relaxed) ? "true" : "false";
-    vertexArrayNode.hasCurrentValue = true;
-    schema.node(std::move(vertexArrayNode));
-
-    pl::modmenu::ConfigNodeV2 framebufferNode;
-    framebufferNode.id = "framebuffer_bind_cache";
-    framebufferNode.key = "framebuffer_bind_cache";
-    framebufferNode.category = "manual";
-    framebufferNode.title = "Skip redundant GL framebuffer binds";
-    framebufferNode.description = "Experimental. Tracks read and draw framebuffer bindings separately and invalidates on deletion/context changes.";
-    framebufferNode.type = pl::modmenu::ConfigControlTypeV2::Toggle;
-    framebufferNode.defaultValue = "false";
-    framebufferNode.currentValue = gFramebufferBindCache.load(std::memory_order_relaxed) ? "true" : "false";
-    framebufferNode.hasCurrentValue = true;
-    schema.node(std::move(framebufferNode));
-
     addInfoNode(schema, "profile_policy", "automatic", "How the profile works",
-                "Balanced and Maximum FPS profiles enable only caches whose complete hook sets installed. This includes program, texture, array-buffer, vertex-array and framebuffer state caches. Maximum FPS also disables VSync; this can raise heat and battery use. Manual controls above always take priority.");
+                "Balanced and Maximum FPS profiles enable program and texture caches when available and disable VSync. Buffer, vertex-array and framebuffer detours are not installed in this low-overhead profile. The FPS HUD is off by default. Manual controls above always take priority.");
 
     pl::modmenu::setConfigSchemaJson(ModuleId, schema.toJson());
 }
@@ -1204,8 +1110,6 @@ bool BedrockSodiumMod::disable() {
     detail::gVertexArrayBindCacheReady.store(false, std::memory_order_relaxed);
     detail::gFramebufferBindCache.store(false, std::memory_order_relaxed);
     detail::gFramebufferBindCacheReady.store(false, std::memory_order_relaxed);
-    detail::gEntityRenderDistanceHookReady.store(false, std::memory_order_relaxed);
-    detail::gBlockEntityRenderDistanceHookReady.store(false, std::memory_order_relaxed);
     detail::gTerrainLodHookReady.store(false, std::memory_order_relaxed);
     detail::gTerrainFogHookReady.store(false, std::memory_order_relaxed);
     detail::invalidateGlStateCaches();
@@ -1313,42 +1217,9 @@ bool BedrockSodiumMod::installHooks() {
             &detail::gOriginalDeleteTextures);
     }
 
-    void *bindBuffer = detail::findSymbol(mGlesLibrary, mGlesFallbackLibrary, "glBindBuffer");
-    if (bindBuffer) {
-        mBindBufferHook = pl::memory::HookHandle(
-            bindBuffer, reinterpret_cast<void *>(&detail::bindBufferDetour),
-            &detail::gOriginalBindBuffer);
-    }
-    void *deleteBuffers = detail::findSymbol(mGlesLibrary, mGlesFallbackLibrary, "glDeleteBuffers");
-    if (deleteBuffers) {
-        mDeleteBuffersHook = pl::memory::HookHandle(
-            deleteBuffers, reinterpret_cast<void *>(&detail::deleteBuffersDetour),
-            &detail::gOriginalDeleteBuffers);
-    }
-    void *bindVertexArray = detail::findSymbol(mGlesLibrary, mGlesFallbackLibrary, "glBindVertexArray");
-    if (bindVertexArray) {
-        mBindVertexArrayHook = pl::memory::HookHandle(
-            bindVertexArray, reinterpret_cast<void *>(&detail::bindVertexArrayDetour),
-            &detail::gOriginalBindVertexArray);
-    }
-    void *deleteVertexArrays = detail::findSymbol(mGlesLibrary, mGlesFallbackLibrary, "glDeleteVertexArrays");
-    if (deleteVertexArrays) {
-        mDeleteVertexArraysHook = pl::memory::HookHandle(
-            deleteVertexArrays, reinterpret_cast<void *>(&detail::deleteVertexArraysDetour),
-            &detail::gOriginalDeleteVertexArrays);
-    }
-    void *bindFramebuffer = detail::findSymbol(mGlesLibrary, mGlesFallbackLibrary, "glBindFramebuffer");
-    if (bindFramebuffer) {
-        mBindFramebufferHook = pl::memory::HookHandle(
-            bindFramebuffer, reinterpret_cast<void *>(&detail::bindFramebufferDetour),
-            &detail::gOriginalBindFramebuffer);
-    }
-    void *deleteFramebuffers = detail::findSymbol(mGlesLibrary, mGlesFallbackLibrary, "glDeleteFramebuffers");
-    if (deleteFramebuffers) {
-        mDeleteFramebuffersHook = pl::memory::HookHandle(
-            deleteFramebuffers, reinterpret_cast<void *>(&detail::deleteFramebuffersDetour),
-            &detail::gOriginalDeleteFramebuffers);
-    }
+    // Do not detour high-frequency buffer, VAO or framebuffer binds in the
+    // low-overhead profile: bookkeeping can outweigh duplicate-call savings
+    // on mobile drivers. Program and texture caches remain available.
     // Do not inject Volt's old RenderChunk material or shader assets. Resolve
     // native LevelRendererPlayer methods via RTTI-backed primary-vtable entries.
     const auto setupFogAddress = pl::memory::resolveVtableFunction(
@@ -1396,8 +1267,6 @@ bool BedrockSodiumMod::installHooks() {
             "Chunk LOD unavailable: neither native camera hook resolved/installed");
     }
 
-    detail::gEntityRenderDistanceHookReady.store(false, std::memory_order_release);
-    detail::gBlockEntityRenderDistanceHookReady.store(false, std::memory_order_release);
 
     const bool contextHooksReady = mMakeCurrentHook.installed() && mDestroyContextHook.installed();
     const bool programCacheHooksReady = contextHooksReady && mUseProgramHook.installed() &&
@@ -1461,8 +1330,6 @@ void BedrockSodiumMod::removeHooks() {
     detail::gOriginalDeleteFramebuffers = nullptr;
     detail::gOriginalSetupFog = nullptr;
     detail::gOriginalRecalculateRenderDistance = nullptr;
-    detail::gEntityRenderDistanceHookReady.store(false, std::memory_order_release);
-    detail::gBlockEntityRenderDistanceHookReady.store(false, std::memory_order_release);
     detail::gTerrainLodHookReady.store(false, std::memory_order_release);
     detail::gTerrainFogHookReady.store(false, std::memory_order_release);
     detail::gProgramBindCacheReady.store(false, std::memory_order_release);
