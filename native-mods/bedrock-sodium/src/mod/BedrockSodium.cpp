@@ -60,12 +60,12 @@ static_assert(sizeof(FogDistanceSettingLayout) == 0x1C);
 // FogDistanceSetting.h (LeviLamina commit 9a5a19c926acf78118e0bb93c5e02276d64f114b).
 // LevelRendererPlayer inherits LevelRendererCamera at offset zero. Offsets below
 // follow the SDK TypedStorage field layout, not the old Volt binary.
-constexpr std::size_t kCameraCurrentDistanceFogOffset = 0x3F4;
-constexpr std::size_t kCameraUnderwaterOffset = 0x4A0;
-constexpr std::size_t kCameraUnderLavaOffset = 0x4A1;
-constexpr std::size_t kCameraUnderPowderSnowOffset = 0x4A2;
-constexpr std::size_t kCameraFarChunksDistanceOffset = 0x5A4;
-constexpr std::size_t kCameraRenderDistanceOffset = 0x5A8;
+constexpr std::size_t kCameraCurrentDistanceFogOffset = 0x424;
+constexpr std::size_t kCameraUnderwaterOffset = 0x4D0;
+constexpr std::size_t kCameraUnderLavaOffset = 0x4D1;
+constexpr std::size_t kCameraUnderPowderSnowOffset = 0x4D2;
+constexpr std::size_t kCameraFarChunksDistanceOffset = 0x5D4;
+constexpr std::size_t kCameraRenderDistanceOffset = 0x5D8;
 constexpr std::size_t kLevelRendererPlayerSetupFogVtableSlot = 20;
 constexpr std::size_t kLevelRendererPlayerRecalculateRenderDistanceVtableSlot = 22;
 constexpr std::int32_t kFogDistanceTypeRender = 1;
