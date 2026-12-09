@@ -1,4 +1,4 @@
-# Sodium+ 1.4.0 (ARM64 LeviPack)
+# Sodium+ 1.4.1 (ARM64 LeviPack)
 
 Native Bedrock/LeviLauncher performance mod with device-aware maximum-FPS profiles and editable manual settings.
 
@@ -33,7 +33,7 @@ These caches are experimental optimizations of redundant state-setting calls, no
 - Skip redundant GL program binds.
 - Skip redundant GL texture binds.
 - Skip redundant GL array-buffer, vertex-array and framebuffer binds.
-- Entity and block-entity render-distance controls remain locked in 1.4.0. Volt's Chunk LOD and Tight Fog controls use separate native camera methods and do not depend on the old entity/block-entity callbacks.
+- Entity and block-entity render-distance controls remain locked in 1.4.1. Volt's Chunk LOD and Tight Fog controls use separate native camera methods and do not depend on the old entity/block-entity callbacks.
 - VSync remains a manual on/off setting.
 - Automatic optimization and a reset button to clear manual overrides.
 
@@ -63,12 +63,12 @@ No absolute function addresses, shader/material asset replacements, server packe
 - LeviLauncher Android native preloader
 - Android NDK 28.2.13676358 (r28c)
 
-GitHub Actions builds sodium-plus-1.4.0-arm64-v8a.levipack.
+GitHub Actions builds sodium-plus-1.4.1-arm64-v8a.levipack.
 
 ## Install and test
 
 1. Remove older Sodium+ versions from LeviLauncher.
-2. Import sodium-plus-1.4.0-arm64-v8a.levipack.
+2. Import sodium-plus-1.4.1-arm64-v8a.levipack.
 3. Enable Sodium+ and check the detected tier in its Automatic optimization category.
 4. Test identical world and render settings before/after; compare average FPS and frame-time, not only peak FPS.
 5. If texture issues appear, disable Skip redundant GL texture binds; if program/shader issues appear, disable Skip redundant GL program binds.
