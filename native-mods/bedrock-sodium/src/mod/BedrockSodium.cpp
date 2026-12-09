@@ -13,7 +13,6 @@
 #include <cstddef>
 #include <cstring>
 #include <cstdint>
-#include <cstdio>
 #include <dlfcn.h>
 #include <limits>
 #include <mutex>
@@ -22,6 +21,7 @@
 
 #include <pl/ModMenu.hpp>
 #include <pl/memory/Hook.hpp>
+#include <pl/memory/Signature.hpp>
 #include <pl/memory/Vtable.hpp>
 
 namespace bedrock_sodium {
@@ -55,7 +55,7 @@ static_assert(sizeof(GameBlockPos) == 12);
 // The target is accepted only when the pattern has exactly one match. Context layout
 // and vtable shape remain version-sensitive and must be confirmed in the target game.
 using ActorRenderFn = void (*)(void *, void *, void *, const GameVec3 *,
-                               const GameVec2 *, bool);
+                               const GameVec2 *, int);
 using BlockEntityWithinDistanceFn = bool (*)(const void *, const GameVec3 *);
 
 constexpr std::string_view ModuleId = "bedrock_sodium.main";
@@ -191,65 +191,11 @@ void *findSymbol(void *primary, void *fallback, const char *name) {
     return symbol;
 }
 
-constexpr std::array<std::int16_t, 31> kActorRenderDistancePattern{
-    0xE6, 0x03, 0x05, 0x2A, 0xE5, 0x03, 0x04, 0xAA,
-    0xE4, 0x03, 0x03, 0xAA, -1, -1, -1, -1,
-    -1, -1, -1, 0x91, -1, -1, -1, -1,
-    -1, -1, -1, 0xD1, -1, -1, 0xFD,
-};
-
-// Search executable mappings only, and accept the renderer signature only when
-// it has exactly one match. This prevents a weak/ambiguous pattern from being
-// installed at an arbitrary address.
-void *findUniqueActorRenderDistanceTarget() {
-    FILE *maps = std::fopen("/proc/self/maps", "r");
-    if (!maps) return nullptr;
-
-    std::uintptr_t matchAddress = 0;
-    std::size_t matchCount = 0;
-    char line[4096]{};
-    while (std::fgets(line, sizeof(line), maps)) {
-        if (std::strstr(line, "libminecraftpe.so") == nullptr) continue;
-
-        unsigned long long rawStart = 0;
-        unsigned long long rawEnd = 0;
-        char permissions[5]{};
-        if (std::sscanf(line, "%llx-%llx %4s", &rawStart, &rawEnd, permissions) != 3) {
-            continue;
-        }
-        if (permissions[0] != 'r' || permissions[2] != 'x' || rawEnd <= rawStart) {
-            continue;
-        }
-
-        const auto start = (static_cast<std::uintptr_t>(rawStart) + 3U) &
-                           ~static_cast<std::uintptr_t>(3U);
-        const auto end = static_cast<std::uintptr_t>(rawEnd);
-        if (end - start < kActorRenderDistancePattern.size()) continue;
-
-        for (auto candidate = start;
-             candidate <= end - kActorRenderDistancePattern.size();
-             candidate += 4U) {
-            const auto *bytes = reinterpret_cast<const std::uint8_t *>(candidate);
-            bool matches = true;
-            for (std::size_t index = 0; index < kActorRenderDistancePattern.size(); ++index) {
-                const auto expected = kActorRenderDistancePattern[index];
-                if (expected >= 0 && bytes[index] != static_cast<std::uint8_t>(expected)) {
-                    matches = false;
-                    break;
-                }
-            }
-            if (!matches) continue;
-
-            matchAddress = candidate;
-            ++matchCount;
-            if (matchCount > 1) break;
-        }
-        if (matchCount > 1) break;
-    }
-
-    std::fclose(maps);
-    return matchCount == 1 ? reinterpret_cast<void *>(matchAddress) : nullptr;
-}
+// Signature used by existing BedrockTools 1.26.6x Android builds.
+// Resolve it through LeviLauncher's tested scanner instead of scanning only the
+// executable /proc mappings ourselves.
+constexpr std::string_view kActorRenderDistanceSignature =
+    "E6 03 05 2A E5 03 04 AA E4 03 03 AA ? ? ? ? ? ? ? 91 ? ? ? ? ? ? ? D1 ? ? ? FD";
 
 constexpr std::size_t kBaseActorRenderContextImplOffset = 160;
 constexpr std::size_t kBaseActorRenderContextCameraTargetPositionOffset = 32;
@@ -283,7 +229,7 @@ bool withinBlockEntityDistance(const void *blockActor, const GameVec3 &cameraPos
 
 void actorRenderDistanceDetour(void *dispatcher, void *context, void *actor,
                                const GameVec3 *renderPosition,
-                               const GameVec2 *rotation, bool ignoreLighting) {
+                               const GameVec2 *rotation, int ignoreLighting) {
     const auto original = functionFrom<ActorRenderFn>(gOriginalActorRender);
     if (!original) return;
 
@@ -1259,11 +1205,20 @@ bool BedrockSodiumMod::installHooks() {
             deleteFramebuffers, reinterpret_cast<void *>(&detail::deleteFramebuffersDetour),
             &detail::gOriginalDeleteFramebuffers);
     }
-    void *actorRender = detail::findUniqueActorRenderDistanceTarget();
-    if (actorRender) {
+    const auto actorRenderAddress = pl::memory::resolveSignature(
+        detail::kActorRenderDistanceSignature, "libminecraftpe.so");
+    if (actorRenderAddress != 0) {
         mEntityRenderHook = pl::memory::HookHandle(
-            actorRender, reinterpret_cast<void *>(&detail::actorRenderDistanceDetour),
+            reinterpret_cast<void *>(actorRenderAddress),
+            reinterpret_cast<void *>(&detail::actorRenderDistanceDetour),
             &detail::gOriginalActorRender);
+        if (mEntityRenderHook.installed()) {
+            mSelf.getLogger().info("Entity renderer hook installed using Levi signature scanner");
+        } else {
+            mSelf.getLogger().warn("Entity renderer signature resolved but hook installation failed");
+        }
+    } else {
+        mSelf.getLogger().warn("Entity renderer signature not found by Levi signature scanner");
     }
 
     const auto vanillaBlockEntityDistance = pl::memory::resolveVtableFunction(
@@ -1292,7 +1247,7 @@ bool BedrockSodiumMod::installHooks() {
     detail::gEntityRenderDistanceHookReady.store(entityDistanceReady, std::memory_order_release);
     detail::gBlockEntityRenderDistanceHookReady.store(blockEntityDistanceReady, std::memory_order_release);
     if (!entityDistanceReady) {
-        mSelf.getLogger().warn("Entity render-distance slider unavailable: 1.26.6x signature missing or ambiguous, or hook install failed");
+        mSelf.getLogger().warn("Entity render-distance slider unavailable: ActorRenderDispatcher signature resolution or hook installation failed");
     }
     if (!blockEntityDistanceReady) {
         mSelf.getLogger().warn("Block entity render-distance slider unavailable: VanillaBlockActor/BeaconBlockActor RTTI hook resolution or install failed");

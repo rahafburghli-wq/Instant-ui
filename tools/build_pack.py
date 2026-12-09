@@ -7,7 +7,7 @@ import zipfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-OUTPUT = ROOT / "dist" / "InstantUI-Bedrock-1.26.70.mcpack"
+OUTPUT = ROOT / "dist" / "InstantUI-Bedrock-1.26.66.mcpack"
 REQUIRED = ("manifest.json", "ui/_global_variables.json")
 EXPECTED_VARIABLES = {
     "$transition_time_push_size",
@@ -29,8 +29,8 @@ def validate_sources() -> None:
     assert manifest.get("format_version") == 2, "Unexpected manifest format"
     header = manifest.get("header", {})
     assert header.get("name") == "Instant UI", "Unexpected pack name"
-    assert header.get("version") == [1, 0, 1], "Unexpected resource pack version"
-    assert header.get("min_engine_version") == [1, 26, 70], "Unexpected minimum engine version"
+    assert header.get("version") == [1, 0, 2], "Unexpected resource pack version"
+    assert header.get("min_engine_version") == [1, 26, 66], "Unexpected minimum engine version"
     modules = manifest.get("modules", [])
     assert len(modules) == 1 and modules[0].get("type") == "resources", "Expected one resource module"
     uuids = [header.get("uuid"), modules[0].get("uuid")]
