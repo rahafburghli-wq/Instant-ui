@@ -28,12 +28,15 @@ These caches are experimental optimizations of redundant state-setting calls, no
 
 ## Manual settings
 
-- FPS / frame-time HUD (turn it off after testing to remove its sampling/overlay work).
+- HUD / UI graphics-state optimization: the shared GL caches can reduce redundant state setup in HUD and menu rendering as well as world rendering. This does not skip widget draw calls or reduce the vanilla HUD redraw frequency.
+- FPS / frame-time HUD (a separate Sodium+ performance overlay; turn it off after testing to remove its sampling/overlay work).
 - Disable VSync.
 - Skip redundant GL program binds.
 - Skip redundant GL texture binds.
 - Skip redundant GL array-buffer, vertex-array and framebuffer binds.
 - Automatic optimization and a reset button to clear manual overrides.
+
+The "Optimize HUD / UI graphics state" switch controls the shared GL caches. On supported Balanced / Maximum FPS profiles they can be enabled automatically. The cache applies globally to the renderer, so it may also reduce redundant state changes in HUD/menu passes, but it is not a selective HUD optimization or entity/widget culling. Arke compatibility forces the caches off.
 
 Manual values take priority over subsequent scans until Reset manual overrides is pressed.
 
@@ -70,11 +73,11 @@ Real-device behavior still needs to be tested on your phone.
 
 ## Graphics and HUD options (2.1.0)
 
-- The FPS/frame-time HUD is off by default. Enable it in the HUD optimizations category when needed.
+- The Sodium+ FPS/frame-time overlay is off by default. Enable it in the HUD / UI optimizations category only when needed; this overlay is not the game's HUD.
 - The HUD refresh interval can be adjusted from 250 to 2000 ms. Higher values reduce overlay refresh work.
 - GL skip counters are optional and off by default.
-- Graphics optimizations include a master "Cull redundant GL state calls" switch for duplicate GL program, texture, array-buffer, vertex-array and framebuffer state calls. This is driver/state-call optimization, not entity culling.
+- The "Optimize HUD / UI graphics state" switch enables the same shared GL state caches for HUD/menu and world rendering: duplicate GL program, texture, array-buffer, vertex-array and framebuffer state changes are skipped when their complete hook sets are available. It does not reduce vanilla HUD widget draw count or redraw frequency and is not entity culling.
 - Entity and block-entity visibility culling is not enabled: this build has no verified safe visibility-list hook.
 - If an `mods/arke` directory is present beside Sodium+ in the mods directory, Sodium+ disables all redundant GL state-call caches to reduce shader-renderer conflicts. The guard is automatic; manual cache switches cannot override it.
 
-The Android source uses EGL/OpenGL ES and the Android preloader. This artifact is not a Windows build. A Windows version needs a separate x64 LeviLamina/Direct3D 12 implementation and must be validated independently.
+The Android artifact uses EGL/OpenGL ES and the Android preloader. The separate Windows GDK x64 `.mcmod` is published alongside it in the Sodium+ 2.1.0 release; its Direct3D 12 state cache is a separate implementation and requires independent runtime testing.
