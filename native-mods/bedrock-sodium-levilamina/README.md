@@ -1,11 +1,10 @@
-# Sodium+ — Windows LeviLamina client
+# Sodium+ 2.1.3 — Windows LeviLamina client
 
 Windows x64 client mod for LeviLamina 26.60.x, targeting Minecraft client 1.26.60.5. This is separate from the Android LeviLauncher Preloader and Windows LeviLauncher native-preloader builds. It is not a Bedrock 1.26.70 LeviLamina build.
 
 ## Features
 - D3D12 command-list state caching for repeated pipeline, root-signature, topology, viewport, scissor, blend, stencil and descriptor-heap calls.
-- Entity frustum culling using each actor renderer's bounds and the active player camera's sphere culler; shadow-camera passes are excluded, and entity simulation is never skipped.
-- A thread-local, per-render-frame cache for repeated terrain material lookups (`TerrainMaterialVariationManager::getMaterial`), invalidated at every frame boundary and when the material manager is destroyed.
+- Entity frustum culling using each actor renderer's bounds and the active player camera's sphere culler; shadow-camera passes are excluded, and entity simulation is never skipped. The hook is optional and remains off when its required hook set cannot be installed.
 - Automatic Windows profile based on physical RAM and logical processor count.
 - Optional VSync change for the Maximum FPS profile unless manually overridden.
 - Optional click-through FPS/frame-time overlay, disabled by default.
@@ -24,7 +23,6 @@ optimize_hud_ui_state_calls=1
 vsync_manual_override=0
 disable_vsync=0
 entity_frustum_culling=1
-chunk_material_cache=1
 hud_enabled=0
 hud_show_state_stats=0
 hud_refresh_ms=500
