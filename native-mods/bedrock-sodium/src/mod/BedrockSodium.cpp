@@ -451,7 +451,11 @@ void activeTextureDetour(GLenum texture) {
         tTextureCache.activeUnitValid = false; original(texture); return;
     }
     if (tTextureCache.activeUnitValid && tTextureCache.activeUnit == unit) {
-        if (gShowFps.load(std::memory_order_relaxed) && gShowGlStats.load(std::memory_order_relaxed)) gSkippedTextureCalls.fetch_add(1, std::memory_order_relaxed); return;
+        if (gShowFps.load(std::memory_order_relaxed) &&
+            gShowGlStats.load(std::memory_order_relaxed)) {
+            gSkippedTextureCalls.fetch_add(1, std::memory_order_relaxed);
+        }
+        return;
     }
     original(texture);
     tTextureCache.activeUnit = unit;
@@ -469,7 +473,11 @@ void bindTextureDetour(GLenum target, GLuint texture) {
     const auto unit = static_cast<std::size_t>(tTextureCache.activeUnit);
     const auto targetSlot = static_cast<std::size_t>(targetIndex);
     if (tTextureCache.valid[unit][targetSlot] && tTextureCache.bindings[unit][targetSlot] == texture) {
-        if (gShowFps.load(std::memory_order_relaxed) && gShowGlStats.load(std::memory_order_relaxed)) gSkippedTextureCalls.fetch_add(1, std::memory_order_relaxed); return;
+        if (gShowFps.load(std::memory_order_relaxed) &&
+            gShowGlStats.load(std::memory_order_relaxed)) {
+            gSkippedTextureCalls.fetch_add(1, std::memory_order_relaxed);
+        }
+        return;
     }
     original(target, texture);
     tTextureCache.bindings[unit][targetSlot] = texture;
