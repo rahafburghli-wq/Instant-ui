@@ -12,12 +12,15 @@
 #include <mc/deps/core/math/Vec3.h>
 #include <mc/deps/minecraft_renderer/renderer/MaterialPtr.h>
 #include <mc/world/actor/Actor.h>
+#include <mc/world/phys/AABB.h>
 #include <mc/client/game/IClientInstance.h>
 
 #include <array>
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <string>
+#include <utility>
 
 namespace {
 
