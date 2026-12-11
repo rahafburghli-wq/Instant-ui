@@ -8,6 +8,16 @@ on:
       - "native-mods/bedrock-sodium-levilamina/**"
       - ".github/workflows/build-sodium-plus-levilamina.yml"
       - ".github/workflows/build-bedrock-sodium.yml"
+      - ".github/workflows/release.yml"
+      - ".github/workflows/release-sodium-only.yml"
+      - "lip.toml"
+  pull_request:
+    branches: [main]
+    paths:
+      - "native-mods/bedrock-sodium/**"
+      - "native-mods/bedrock-sodium-levilamina/**"
+      - ".github/workflows/build-sodium-plus-levilamina.yml"
+      - ".github/workflows/build-bedrock-sodium.yml"
       - "lip.toml"
   workflow_dispatch:
 
@@ -66,7 +76,7 @@ jobs:
         run: |
           set -euo pipefail
           SO="build/bedrock-sodium-arm64/out/arm64-v8a/libbedrock_sodium.so"
-          PACK="build/bedrock-sodium-arm64/sodium-plus-2.1.3-arm64-v8a.levipack"
+          PACK="build/bedrock-sodium-arm64/sodium-plus-2.1.4-arm64-v8a.levipack"
           test -s "$SO"
           test -s "$PACK"
           readelf -h "$SO" | tee /tmp/sodium-plus-android-elf.txt
@@ -86,7 +96,7 @@ jobs:
               manifest = json.loads(archive.read("bedrock_sodium/manifest.json"))
               assert manifest["type"] == "preload-native"
               assert manifest["name"] == "Sodium+"
-              assert manifest["version"] == "2.1.3", manifest["version"]
+              assert manifest["version"] == "2.1.4", manifest["version"]
               assert manifest["minecraft_versions"] == ["1.26.70*"]
           PY
 
@@ -94,7 +104,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: sodium-plus-android-arm64-levipack
-          path: build/bedrock-sodium-arm64/sodium-plus-2.1.3-arm64-v8a.levipack
+          path: build/bedrock-sodium-arm64/sodium-plus-2.1.4-arm64-v8a.levipack
           if-no-files-found: error
           retention-days: 7
 
@@ -151,6 +161,7 @@ jobs:
 
           $manifest = Get-Content $manifestPath -Raw | ConvertFrom-Json
           if ($manifest.type -ne "native") { throw "Expected LeviLamina native manifest." }
+          if ($manifest.version -ne "2.1.4") { throw "Expected Sodium+ 2.1.4 manifest version; got $($manifest.version)." }
           if (!$manifest.entry) { throw "Manifest has no native entry." }
           $entryPath = Join-Path $packageDir $manifest.entry
           if (!(Test-Path $entryPath)) { throw "Native entry DLL missing: $entryPath" }
@@ -168,19 +179,20 @@ jobs:
           }
 
           New-Item -ItemType Directory -Force -Path "dist" | Out-Null
-          Compress-Archive -Path $packageDir -DestinationPath "dist/sodium-plus-2.1.3-windows-x64-levilamina.zip" -Force
-          if (!(Test-Path "dist/sodium-plus-2.1.3-windows-x64-levilamina.zip")) { throw "ZIP package was not created." }
+          Compress-Archive -Path $packageDir -DestinationPath "dist/sodium-plus-2.1.4-windows-x64-levilamina.zip" -Force
+          if (!(Test-Path "dist/sodium-plus-2.1.4-windows-x64-levilamina.zip")) { throw "ZIP package was not created." }
 
       - name: Upload Windows LeviLamina package
         uses: actions/upload-artifact@v4
         with:
           name: sodium-plus-windows-x64-levilamina
-          path: dist/sodium-plus-2.1.3-windows-x64-levilamina.zip
+          path: dist/sodium-plus-2.1.4-windows-x64-levilamina.zip
           if-no-files-found: error
           retention-days: 7
 
   publish:
-    name: Publish combined Sodium+ 2.1.3 release
+    if: github.event_name == 'push'
+    name: Publish combined Sodium+ 2.1.4 release
     needs: [build-android, build-windows]
     runs-on: ubuntu-latest
     permissions:
@@ -202,30 +214,30 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          test -s dist/android/sodium-plus-2.1.3-arm64-v8a.levipack
-          test -s dist/windows/sodium-plus-2.1.3-windows-x64-levilamina.zip
-          unzip -t dist/android/sodium-plus-2.1.3-arm64-v8a.levipack
-          unzip -t dist/windows/sodium-plus-2.1.3-windows-x64-levilamina.zip
+          test -s dist/android/sodium-plus-2.1.4-arm64-v8a.levipack
+          test -s dist/windows/sodium-plus-2.1.4-windows-x64-levilamina.zip
+          unzip -t dist/android/sodium-plus-2.1.4-arm64-v8a.levipack
+          unzip -t dist/windows/sodium-plus-2.1.4-windows-x64-levilamina.zip
 
       - name: Publish combined release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v2.1.3
+          tag_name: v2.1.4
           target_commitish: ${{ github.sha }}
-          name: Sodium+ 2.1.3 - Android + Windows LeviLamina
+          name: Sodium+ 2.1.4 - Android + Windows LeviLamina
           make_latest: true
           draft: false
           prerelease: false
           overwrite_files: true
           fail_on_unmatched_files: true
           files: |
-            dist/android/sodium-plus-2.1.3-arm64-v8a.levipack
-            dist/windows/sodium-plus-2.1.3-windows-x64-levilamina.zip
+            dist/android/sodium-plus-2.1.4-arm64-v8a.levipack
+            dist/windows/sodium-plus-2.1.4-windows-x64-levilamina.zip
           body: |
-            ## Sodium+ 2.1.3 - combined platform release
+            ## Sodium+ 2.1.4 - combined platform release
 
-            - Android ARM64: LeviLauncher native preloader, Minecraft Bedrock 1.26.70; install sodium-plus-2.1.3-arm64-v8a.levipack.
-            - Windows x64: LeviLamina 26.60.x, Minecraft client 1.26.60.5; install the contents of sodium-plus-2.1.3-windows-x64-levilamina.zip in the LeviLamina mods directory.
+            - Android ARM64: LeviLauncher native preloader, Minecraft Bedrock 1.26.70; install sodium-plus-2.1.4-arm64-v8a.levipack.
+            - Windows x64: LeviLamina 26.60.x, Minecraft client 1.26.60.5; install the contents of sodium-plus-2.1.4-windows-x64-levilamina.zip in the LeviLamina mods directory.
 
             Render optimizations:
             - Entity frustum culling uses Bedrock's active player-camera bounds checks. Shadow-camera passes and entity simulation remain untouched.

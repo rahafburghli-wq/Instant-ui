@@ -1,15 +1,6 @@
 name: Build and publish Sodium+ release
 
 on:
-  push:
-    branches: [main]
-    paths:
-      - "native-mods/bedrock-sodium/**"
-      - "ui/**"
-      - "manifest.json"
-      - "tools/build_pack.py"
-      - "tests/**"
-      - ".github/workflows/release.yml"
   workflow_dispatch:
 
 permissions:
