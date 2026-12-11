@@ -77,8 +77,8 @@ jobs:
           ## Sodium+ 2.1.0 for Minecraft Bedrock 1.26.70
 
           This release contains two separate platform packages:
-          - **Android ARM64:** \`sodium-plus-2.1.0-arm64-v8a.levipack\`
-          - **Windows GDK x64:** \`sodium-plus-2.1.0-windows-x64.mcmod\`
+          - **Android ARM64:** `sodium-plus-2.1.0-arm64-v8a.levipack`
+          - **Windows GDK x64:** `sodium-plus-2.1.0-windows-x64.mcmod`
 
           ### Android HUD / UI optimization
           - The shared EGL/OpenGL ES state caches reduce redundant program, active-texture/texture, array-buffer, vertex-array and framebuffer state changes. They can also reduce setup overhead during HUD and menu rendering when the same states are repeated.
@@ -91,7 +91,7 @@ jobs:
           - Shared D3D12 state caches skip duplicate pipeline/root signature, primitive topology, viewport, scissor, blend-factor, stencil-reference and descriptor-heap calls.
           - Optional FPS/frame-time overlay and D3D12 skipped-call counters; both are off by default.
           - Arke detection disables D3D12 state caches for renderer compatibility.
-          - Windows settings are edited in \`config.ini\` beside the DLL; there is no matching in-launcher settings screen yet.
+          - Windows settings are edited in `config.ini` beside the DLL; there is no matching in-launcher settings screen yet.
 
           **Important limits:** These optimizations reduce redundant graphics-state setup across rendering, including eligible HUD/menu passes. They do not remove vanilla HUD widgets, lower vanilla HUD redraw frequency, skip HUD draw calls, or implement entity/block-entity visibility culling. The Android and Windows builds use different graphics APIs and platform-specific implementations.
 
