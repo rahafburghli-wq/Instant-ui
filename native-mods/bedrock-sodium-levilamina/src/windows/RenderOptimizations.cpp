@@ -102,7 +102,6 @@ LL_TYPE_INSTANCE_HOOK(
 ) {
     LevelRendererCamera* current =
         getCameraType() == LevelRendererCameraType::Player ? this : nullptr;
-    if (current) invalidateMaterialLookupCaches();
     CameraScope scope{current};
     origin(context, renderObject, clientInstance);
 }
@@ -264,6 +263,10 @@ bool SodiumPlusRenderOptimizationsStart() {
     if (!materialHooksReady) unhookChunkMaterialCache();
 
     return entityHooksReady || materialHooksReady;
+}
+
+void SodiumPlusRenderOptimizationsFrameBoundary() {
+    invalidateMaterialLookupCaches();
 }
 
 void SodiumPlusRenderOptimizationsStop() {
