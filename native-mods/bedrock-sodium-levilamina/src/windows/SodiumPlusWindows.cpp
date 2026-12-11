@@ -282,7 +282,7 @@ void writeDefaultConfig() {
          << L"optimize_hud_ui_state_calls=1\n"
          << L"vsync_manual_override=0\n"
          << L"disable_vsync=0\n"
-         << L"entity_frustum_culling=1\n"
+         << L"entity_frustum_culling_opt_in=0\n"
          << L"hud_enabled=0\n"
          << L"hud_show_state_stats=0\n"
          << L"hud_refresh_ms=500\n";
@@ -310,7 +310,7 @@ void reloadConfig() {
     bool disableVsync = gDisableVsync.load(std::memory_order_relaxed);
     bool hudEnabled = gHudEnabled.load(std::memory_order_relaxed);
     bool hudShowStateStats = gHudShowStateStats.load(std::memory_order_relaxed);
-    bool entityFrustumCulling = true;
+    bool entityFrustumCulling = false;
     int refresh = gHudRefreshMs.load(std::memory_order_relaxed);
 
     bool sawHudUiSetting = false;
@@ -340,7 +340,7 @@ void reloadConfig() {
         } else if (key == L"disable_vsync") {
             disableVsync = parseBool(value, disableVsync);
             sawVsyncSetting = true;
-        } else if (key == L"entity_frustum_culling") {
+        } else if (key == L"entity_frustum_culling_opt_in") {
             entityFrustumCulling = parseBool(value, entityFrustumCulling);
         }
         // Backward compatibility with the first Windows preview config.
