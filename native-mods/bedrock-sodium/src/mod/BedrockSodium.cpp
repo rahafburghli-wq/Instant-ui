@@ -96,6 +96,7 @@ std::atomic<float> gFrameMilliseconds{0.0f};
 std::atomic<bool> gEntityFrustumCullingEnabled{true};
 std::atomic<bool> gEntityCullingReady{false};
 std::atomic<std::uint64_t> gEntityCulledDrawCalls{0};
+thread_local std::uint64_t tEntityCulledDrawCallsThisPass{};
 thread_local void* tActivePlayerCamera{};
 
 void *gOriginalSwapBuffers{};
@@ -218,18 +219,35 @@ bool shouldCullEntity(void* actor) {
     if (!bounds) return false;
     // Let Bedrock perform its own AABB/frustum test. Never modify actor state.
     const bool visible = isVisible(tActivePlayerCamera, bounds, true);
-    if (!visible) {
-        gEntityCulledDrawCalls.fetch_add(1, std::memory_order_relaxed);
-    }
+    if (!visible) ++tEntityCulledDrawCallsThisPass;
     return !visible;
 }
 
 struct PlayerCameraScope {
     void* previous{};
-    explicit PlayerCameraScope(void* camera) noexcept : previous(tActivePlayerCamera) {
+    std::uint64_t previousCulledCount{};
+    bool flushCulledCount{};
+
+    explicit PlayerCameraScope(void* camera) noexcept
+        : previous(tActivePlayerCamera),
+          previousCulledCount(tEntityCulledDrawCallsThisPass),
+          flushCulledCount(previous == nullptr) {
+        if (flushCulledCount) tEntityCulledDrawCallsThisPass = 0;
         tActivePlayerCamera = camera;
     }
-    ~PlayerCameraScope() { tActivePlayerCamera = previous; }
+
+    ~PlayerCameraScope() {
+        // Publish one aggregate per player-camera pass, not one atomic update
+        // per culled entity in the render hot path.
+        if (flushCulledCount) {
+            const auto culled = tEntityCulledDrawCallsThisPass;
+            if (culled != 0) {
+                gEntityCulledDrawCalls.fetch_add(culled, std::memory_order_relaxed);
+            }
+        }
+        tEntityCulledDrawCallsThisPass = previousCulledCount;
+        tActivePlayerCamera = previous;
+    }
 };
 
 void cameraRenderDetour(void* self, void* context, const void* renderObject, void* clientInstance) {
