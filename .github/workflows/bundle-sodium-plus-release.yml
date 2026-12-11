@@ -29,7 +29,7 @@ jobs:
             "https://github.com/rahafburghli-wq/Instant-ui/releases/download/v2.1.1/sodium-plus-2.1.1-windows-x64-levilamina.zip" \
             --output dist/sodium-plus-2.1.1-windows-x64-levilamina.zip
 
-          echo "273f4e81be5b2089ba1b848a9008d25edd11a616f67345d9cbe250d2fd634355  dist/sodium-plus-2.1.0-arm64-v8a.levipack" | sha256sum --check
+          echo "a4b20309109e8098cb1495311120b0c3bb00f95d2ebcd3d36967703620812ce9  dist/sodium-plus-2.1.0-arm64-v8a.levipack" | sha256sum --check
           echo "a9cdb542f38fe242d79f75c121c5b35c9d3e46893011f58a89d8f3103391b613  dist/sodium-plus-2.1.1-windows-x64-levilamina.zip" | sha256sum --check
 
       - name: Publish both files to the same v2.1.1 release
