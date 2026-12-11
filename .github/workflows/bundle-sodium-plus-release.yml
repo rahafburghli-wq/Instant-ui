@@ -1,4 +1,4 @@
-name: Bundle Sodium+ Android and Windows release assets
+name: Add Android LeviPack to Sodium+ Windows release
 
 on:
   push:
@@ -11,46 +11,24 @@ permissions:
   contents: write
 
 jobs:
-  bundle-release:
-    name: Attach Android LeviPack and Windows LeviLamina ZIP
+  attach-android:
+    name: Attach Android LeviPack to existing v2.1.1 release
     runs-on: ubuntu-latest
     steps:
-      - name: Download both platform packages
+      - name: Download and verify Android ARM64 LeviPack
         shell: bash
         run: |
           set -euo pipefail
           mkdir -p dist
-
           curl --fail --location --retry 3 \
             "https://github.com/rahafburghli-wq/Instant-ui/releases/download/v2.1.0/sodium-plus-2.1.0-arm64-v8a.levipack" \
             --output dist/sodium-plus-2.1.0-arm64-v8a.levipack
-
-          curl --fail --location --retry 3 \
-            "https://github.com/rahafburghli-wq/Instant-ui/releases/download/v2.1.1/sodium-plus-2.1.1-windows-x64-levilamina.zip" \
-            --output dist/sodium-plus-2.1.1-windows-x64-levilamina.zip
-
           echo "a4b20309109e8098cb1495311120b0c3bb00f95d2ebcd3d36967703620812ce9  dist/sodium-plus-2.1.0-arm64-v8a.levipack" | sha256sum --check
-          echo "a9cdb542f38fe242d79f75c121c5b35c9d3e46893011f58a89d8f3103391b613  dist/sodium-plus-2.1.1-windows-x64-levilamina.zip" | sha256sum --check
 
-      - name: Publish both files to the same v2.1.1 release
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: v2.1.1
-          name: Sodium+ 2.1.1 — Android + Windows
-          make_latest: true
-          draft: false
-          prerelease: false
-          overwrite_files: true
-          fail_on_unmatched_files: true
-          files: |
-            dist/sodium-plus-2.1.0-arm64-v8a.levipack
-            dist/sodium-plus-2.1.1-windows-x64-levilamina.zip
-          body: |
-            ## Sodium+ — Android + Windows
-
-            This release contains both platform downloads:
-
-            - **Android ARM64 LeviLauncher:** sodium-plus-2.1.0-arm64-v8a.levipack — Minecraft Bedrock 1.26.70.
-            - **Windows x64 LeviLamina client:** sodium-plus-2.1.1-windows-x64-levilamina.zip — LeviLamina 26.60.x / Minecraft 1.26.60.5.
-
-            The Android and Windows packages target different loaders and game versions. Install only the file that matches your platform and loader.
+      - name: Upload Android LeviPack to the existing release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          gh release upload v2.1.1 dist/sodium-plus-2.1.0-arm64-v8a.levipack --clobber
