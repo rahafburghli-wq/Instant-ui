@@ -45,7 +45,6 @@ using ActorRenderBasicFn = void (*)(void*, void*, void*, bool);
 using ActorRenderCameraFn = void (*)(void*, void*, void*, const void*, const void*, const void*, bool);
 using ActorGetAabbFn = const void* (*)(const void*);
 using CameraIsAabbVisibleFn = bool (*)(const void*, const void*, bool);
-using CameraGetTypeFn = std::uint8_t (*)(const void*);
 
 constexpr std::string_view ModuleId = "bedrock_sodium.main";
 
@@ -94,6 +93,7 @@ std::atomic<float> gFrameMilliseconds{0.0f};
 
 std::atomic<bool> gEntityFrustumCullingEnabled{true};
 std::atomic<bool> gEntityCullingReady{false};
+std::atomic<std::uint64_t> gEntityCulledDrawCalls{0};
 thread_local void* tActivePlayerCamera{};
 
 void *gOriginalSwapBuffers{};
@@ -118,7 +118,6 @@ void *gOriginalActorRenderBasic{};
 void *gOriginalActorRenderCamera{};
 void *gOriginalActorGetAabb{};
 void *gOriginalCameraIsAabbVisible{};
-void *gOriginalCameraGetType{};
 
 struct ProgramCache {
     EGLContext context{EGL_NO_CONTEXT};
@@ -215,7 +214,11 @@ bool shouldCullEntity(void* actor) {
     const void* bounds = getAabb(actor);
     if (!bounds) return false;
     // Let Bedrock perform its own AABB/frustum test. Never modify actor state.
-    return !isVisible(tActivePlayerCamera, bounds, true);
+    const bool visible = isVisible(tActivePlayerCamera, bounds, true);
+    if (!visible) {
+        gEntityCulledDrawCalls.fetch_add(1, std::memory_order_relaxed);
+    }
+    return !visible;
 }
 
 struct PlayerCameraScope {
@@ -229,13 +232,15 @@ struct PlayerCameraScope {
 void cameraRenderDetour(void* self, void* context, const void* renderObject, void* clientInstance) {
     const auto original = functionFrom<CameraRenderFn>(gOriginalCameraRender);
     if (!original) return;
-    const auto getType = functionFrom<CameraGetTypeFn>(gOriginalCameraGetType);
-    // LevelRendererCameraType::Player == 2; leave shadow and map cameras untouched.
-    const bool isPlayerCamera = getType && getType(self) == 2;
-    if (!isPlayerCamera || !gEntityCullingReady.load(std::memory_order_relaxed)) {
+    if (!gEntityCullingReady.load(std::memory_order_acquire)) {
         original(self, context, renderObject, clientInstance);
         return;
     }
+
+    // This detour is installed on LevelRendererPlayer::render specifically.
+    // The base LevelRendererCamera::render is virtual and is bypassed by the
+    // player-camera override, so hooking the base method misses normal gameplay
+    // and may appear to stop working when the active screen/camera changes.
     PlayerCameraScope scope{self};
     original(self, context, renderObject, clientInstance);
 }
@@ -263,9 +268,7 @@ void installBedrockRenderOptimizations(BedrockSodiumMod& mod,
                                        pl::memory::HookHandle& cameraActorHook) {
     const auto cameraRender = findGameSymbol(
         gameLibrary,
-        "_ZN19LevelRendererCamera6renderER22BaseActorRenderContextRK16ViewRenderObjectR15IClientInstance");
-    const auto cameraType = findGameSymbol(
-        gameLibrary, "_ZNK19LevelRendererCamera13getCameraTypeEv");
+        "_ZN19LevelRendererPlayer6renderER22BaseActorRenderContextRK16ViewRenderObjectR15IClientInstance");
     const auto actorRenderBasic = findGameSymbol(
         gameLibrary, "_ZN21ActorRenderDispatcher6renderER22BaseActorRenderContextR5Actorb");
     const auto actorRenderCamera = findGameSymbol(
@@ -274,10 +277,9 @@ void installBedrockRenderOptimizations(BedrockSodiumMod& mod,
     const auto cameraIsAabbVisible = findGameSymbol(
         gameLibrary, "_ZNK19LevelRendererCamera13isAABBVisibleERK4AABBb");
 
-    const bool entitySymbolsReady = cameraRender && cameraType && actorRenderBasic &&
+    const bool entitySymbolsReady = cameraRender && actorRenderBasic &&
         actorRenderCamera && actorGetAabb && cameraIsAabbVisible;
     if (entitySymbolsReady) {
-        gOriginalCameraGetType = const_cast<void*>(cameraType);
         gOriginalActorGetAabb = const_cast<void*>(actorGetAabb);
         gOriginalCameraIsAabbVisible = const_cast<void*>(cameraIsAabbVisible);
         cameraHook = pl::memory::HookHandle(
@@ -300,12 +302,12 @@ void installBedrockRenderOptimizations(BedrockSodiumMod& mod,
                 "Entity frustum culling symbols were found but one or more hooks failed; disabled safely.");
         } else {
             mod.getSelf().getLogger().info(
-                "Entity frustum culling is available (player camera only; shadow cameras excluded).");
+                "Entity frustum culling is installed on LevelRendererPlayer::render (player camera only; shadow cameras excluded).");
         }
     } else {
         gEntityCullingReady.store(false, std::memory_order_release);
         mod.getSelf().getLogger().warn(
-            "Entity frustum culling unavailable: required Bedrock render symbols were not exported by this game build.");
+            "Entity frustum culling unavailable: LevelRendererPlayer::render or an actor/AABB visibility hook was not found on this game build.");
     }
 
 
@@ -1045,15 +1047,20 @@ void refreshSettingsSchema() {
         : "Unavailable on this game binary: required native renderer symbols/hooks were not found. The toggle cannot enable an inactive hook.";
     entityCullNode.type = pl::modmenu::ConfigControlTypeV2::Toggle;
     entityCullNode.defaultValue = "true";
+    // Keep the requested setting visible even when a game build cannot resolve
+    // the native hooks. Hook readiness is a separate diagnostic, not the toggle.
     entityCullNode.currentValue =
-        (gEntityFrustumCullingEnabled.load(std::memory_order_relaxed) &&
-         gEntityCullingReady.load(std::memory_order_acquire)) ? "true" : "false";
+        gEntityFrustumCullingEnabled.load(std::memory_order_relaxed) ? "true" : "false";
     entityCullNode.hasCurrentValue = true;
     schema.node(std::move(entityCullNode));
 
-    addInfoNode(schema, "entity_culling_status", "graphics", "Render optimization status",
-        std::string("Entity frustum culling: ") +
-        (gEntityCullingReady.load(std::memory_order_acquire) ? "hook ready" : "unavailable"));
+    addInfoNode(schema, "entity_culling_status", "graphics", "Entity culling diagnostics",
+        std::string("Setting: ") +
+        (gEntityFrustumCullingEnabled.load(std::memory_order_relaxed) ? "on" : "off") +
+        " | Player-camera hook: " +
+        (gEntityCullingReady.load(std::memory_order_acquire) ? "ready" : "unavailable") +
+        " | Entity draw calls actually skipped: " +
+        std::to_string(gEntityCulledDrawCalls.load(std::memory_order_relaxed)));
 
     addInfoNode(schema, "shader_compatibility", "graphics", "Shader-mod compatibility",
                 gArkeDetected.load(std::memory_order_relaxed)
