@@ -170,7 +170,7 @@ std::atomic<std::uint64_t> gSkippedDescriptorHeapCalls{0};
 
 HWND gOverlayWindow = nullptr;
 std::mutex gHudTextMutex;
-std::wstring gHudText = L"Sodium+ 2.1.1 | Waiting for frames";
+std::wstring gHudText = L"Sodium+ 2.1.3 | Waiting for frames";
 
 std::int64_t nowNs() {
     return std::chrono::duration_cast<std::chrono::nanoseconds>(
@@ -271,7 +271,6 @@ void writeDefaultConfig() {
          << L"vsync_manual_override=0\n"
          << L"disable_vsync=0\n"
          << L"entity_frustum_culling=1\n"
-         << L"chunk_material_cache=1\n"
          << L"hud_enabled=0\n"
          << L"hud_show_state_stats=0\n"
          << L"hud_refresh_ms=500\n";
@@ -298,7 +297,6 @@ void reloadConfig() {
     bool hudEnabled = gHudEnabled.load(std::memory_order_relaxed);
     bool hudShowStateStats = gHudShowStateStats.load(std::memory_order_relaxed);
     bool entityFrustumCulling = true;
-    bool chunkMaterialCache = true;
     int refresh = gHudRefreshMs.load(std::memory_order_relaxed);
 
     bool sawHudUiSetting = false;
@@ -375,7 +373,7 @@ void reloadConfig() {
     gHudEnabled.store(hudEnabled, std::memory_order_relaxed);
     gHudShowStateStats.store(hudShowStateStats, std::memory_order_relaxed);
     gHudRefreshMs.store(std::clamp(refresh, 250, 2000), std::memory_order_relaxed);
-    SodiumPlusRenderOptimizationsSetSettings(entityFrustumCulling, chunkMaterialCache);
+    SodiumPlusRenderOptimizationsSetSettings(entityFrustumCulling);
 }
 
 bool createHook(void* target, void* detour, void** original, const wchar_t* label) {
@@ -463,7 +461,7 @@ void STDMETHODCALLTYPE setPipelineStateDetour(
     if (commandStateMatches(self, [pipelineState](const CommandState& state) {
             return state.pipelineKnown && state.pipelineState == pipelineState;
         })) {
-        gSkippedPipelineStateCalls.fetch_add(1, std::memory_order_relaxed);
+        if (gHudShowStateStats.load(std::memory_order_relaxed)) gSkippedPipelineStateCalls.fetch_add(1, std::memory_order_relaxed);
         return;
     }
     original(self, pipelineState);
@@ -485,7 +483,7 @@ void STDMETHODCALLTYPE setGraphicsRootSignatureDetour(
     if (commandStateMatches(self, [rootSignature](const CommandState& state) {
             return state.rootSignatureKnown && state.graphicsRootSignature == rootSignature;
         })) {
-        gSkippedRootSignatureCalls.fetch_add(1, std::memory_order_relaxed);
+        if (gHudShowStateStats.load(std::memory_order_relaxed)) gSkippedRootSignatureCalls.fetch_add(1, std::memory_order_relaxed);
         return;
     }
     original(self, rootSignature);
@@ -506,7 +504,7 @@ void STDMETHODCALLTYPE setPrimitiveTopologyDetour(
     if (commandStateMatches(self, [topology](const CommandState& state) {
             return state.primitiveTopologyKnown && state.primitiveTopology == topology;
         })) {
-        gSkippedTopologyCalls.fetch_add(1, std::memory_order_relaxed);
+        if (gHudShowStateStats.load(std::memory_order_relaxed)) gSkippedTopologyCalls.fetch_add(1, std::memory_order_relaxed);
         return;
     }
     original(self, topology);
@@ -533,7 +531,7 @@ void STDMETHODCALLTYPE setViewportsDetour(
                 (count == 0 || std::memcmp(state.viewports.data(), viewports,
                     count * sizeof(D3D12_VIEWPORT)) == 0);
         })) {
-        gSkippedViewportCalls.fetch_add(1, std::memory_order_relaxed);
+        if (gHudShowStateStats.load(std::memory_order_relaxed)) gSkippedViewportCalls.fetch_add(1, std::memory_order_relaxed);
         return;
     }
     original(self, count, viewports);
@@ -561,7 +559,7 @@ void STDMETHODCALLTYPE setScissorRectsDetour(
                 (count == 0 || std::memcmp(state.scissorRects.data(), rects,
                     count * sizeof(D3D12_RECT)) == 0);
         })) {
-        gSkippedScissorCalls.fetch_add(1, std::memory_order_relaxed);
+        if (gHudShowStateStats.load(std::memory_order_relaxed)) gSkippedScissorCalls.fetch_add(1, std::memory_order_relaxed);
         return;
     }
     original(self, count, rects);
@@ -588,7 +586,7 @@ void STDMETHODCALLTYPE setBlendFactorDetour(
                 std::memcmp(state.blendFactor.data(), requested.data(),
                     sizeof(FLOAT) * requested.size()) == 0;
         })) {
-        gSkippedBlendFactorCalls.fetch_add(1, std::memory_order_relaxed);
+        if (gHudShowStateStats.load(std::memory_order_relaxed)) gSkippedBlendFactorCalls.fetch_add(1, std::memory_order_relaxed);
         return;
     }
     original(self, factor);
@@ -609,7 +607,7 @@ void STDMETHODCALLTYPE setStencilReferenceDetour(
     if (commandStateMatches(self, [reference](const CommandState& state) {
             return state.stencilReferenceKnown && state.stencilReference == reference;
         })) {
-        gSkippedStencilCalls.fetch_add(1, std::memory_order_relaxed);
+        if (gHudShowStateStats.load(std::memory_order_relaxed)) gSkippedStencilCalls.fetch_add(1, std::memory_order_relaxed);
         return;
     }
     original(self, reference);
@@ -636,7 +634,7 @@ void STDMETHODCALLTYPE setDescriptorHeapsDetour(
                 (count == 0 || std::equal(state.descriptorHeaps.begin(),
                     state.descriptorHeaps.begin() + count, heaps));
         })) {
-        gSkippedDescriptorHeapCalls.fetch_add(1, std::memory_order_relaxed);
+        if (gHudShowStateStats.load(std::memory_order_relaxed)) gSkippedDescriptorHeapCalls.fetch_add(1, std::memory_order_relaxed);
         return;
     }
     original(self, count, heaps);
@@ -905,9 +903,9 @@ HRESULT STDMETHODCALLTYPE swapChainPresentDetour(
     void* primary = gPrimarySwapChain.load(std::memory_order_relaxed);
     const UINT interval = gDisableVsync.load(std::memory_order_relaxed) ? 0U : syncInterval;
     const HRESULT result = gOriginalPresent(self, interval, flags);
-    if (SUCCEEDED(result) && (!primary || primary == self)) {
+    if (SUCCEEDED(result) && (!primary || primary == self) &&
+        gHudEnabled.load(std::memory_order_relaxed)) {
         recordFrame();
-        SodiumPlusRenderOptimizationsFrameBoundary();
     }
     return result;
 }
@@ -919,7 +917,8 @@ HRESULT STDMETHODCALLTYPE swapChainPresent1Detour(
     void* primary = gPrimarySwapChain.load(std::memory_order_relaxed);
     const UINT interval = gDisableVsync.load(std::memory_order_relaxed) ? 0U : syncInterval;
     const HRESULT result = gOriginalPresent1(self, interval, flags, parameters);
-    if (SUCCEEDED(result) && (!primary || primary == self)) recordFrame();
+    if (SUCCEEDED(result) && (!primary || primary == self) &&
+        gHudEnabled.load(std::memory_order_relaxed)) recordFrame();
     return result;
 }
 
@@ -953,7 +952,7 @@ void refreshHudText() {
     std::wostringstream text;
     text.setf(std::ios::fixed);
     text.precision(1);
-    text << L"Sodium+ 2.1.1   " << gFramesPerSecond.load(std::memory_order_relaxed)
+    text << L"Sodium+ 2.1.3   " << gFramesPerSecond.load(std::memory_order_relaxed)
          << L" FPS   " << gFrameTimeMs.load(std::memory_order_relaxed) << L" ms";
     if (gHudShowStateStats.load(std::memory_order_relaxed)) {
         const auto pso = gSkippedPipelineStateCalls.load(std::memory_order_relaxed);
@@ -1050,6 +1049,10 @@ DWORD WINAPI overlayThreadProc(void*) {
                                LWA_COLORKEY | LWA_ALPHA);
 
     auto lastRefresh = std::chrono::steady_clock::now();
+    auto lastWindowSearch = std::chrono::steady_clock::time_point{};
+    HWND gameWindow = nullptr;
+    RECT previousGameRect{};
+    bool previousGameRectValid = false;
     MSG message{};
     while (gRunning.load(std::memory_order_relaxed)) {
         while (PeekMessageW(&message, nullptr, 0, 0, PM_REMOVE)) {
@@ -1061,22 +1064,39 @@ DWORD WINAPI overlayThreadProc(void*) {
             DispatchMessageW(&message);
         }
 
+        const auto now = std::chrono::steady_clock::now();
         const bool enabled = gHudEnabled.load(std::memory_order_relaxed);
-        HWND gameWindow = nullptr;
-        if (enabled) EnumWindows(findGameWindowCallback, reinterpret_cast<LPARAM>(&gameWindow));
+        if (enabled &&
+            (lastWindowSearch.time_since_epoch().count() == 0 ||
+             now - lastWindowSearch >= 1s ||
+             (gameWindow && !IsWindow(gameWindow)))) {
+            gameWindow = nullptr;
+            EnumWindows(findGameWindowCallback, reinterpret_cast<LPARAM>(&gameWindow));
+            lastWindowSearch = now;
+            previousGameRectValid = false;
+        }
 
         if (enabled && gameWindow) {
             RECT rect{};
             if (GetWindowRect(gameWindow, &rect)) {
-                SetWindowPos(gOverlayWindow, HWND_TOPMOST,
-                    rect.left + 14, rect.top + 38, 640, 48,
-                    SWP_NOACTIVATE | SWP_SHOWWINDOW);
+                const bool movedOrResized = !previousGameRectValid ||
+                    rect.left != previousGameRect.left ||
+                    rect.top != previousGameRect.top ||
+                    rect.right != previousGameRect.right ||
+                    rect.bottom != previousGameRect.bottom;
+                if (movedOrResized || !IsWindowVisible(gOverlayWindow)) {
+                    SetWindowPos(gOverlayWindow, HWND_TOPMOST,
+                        rect.left + 14, rect.top + 38, 640, 48,
+                        SWP_NOACTIVATE | SWP_SHOWWINDOW);
+                    previousGameRect = rect;
+                    previousGameRectValid = true;
+                }
             }
-        } else {
+        } else if (IsWindowVisible(gOverlayWindow)) {
             ShowWindow(gOverlayWindow, SW_HIDE);
+            previousGameRectValid = false;
         }
 
-        const auto now = std::chrono::steady_clock::now();
         const int refresh = gHudRefreshMs.load(std::memory_order_relaxed);
         if (enabled && now - lastRefresh >= std::chrono::milliseconds(refresh)) {
             refreshHudText();
@@ -1084,9 +1104,8 @@ DWORD WINAPI overlayThreadProc(void*) {
             lastRefresh = now;
         }
 
-        MsgWaitForMultipleObjects(0, nullptr, FALSE, 40, QS_ALLINPUT);
+        MsgWaitForMultipleObjects(0, nullptr, FALSE, enabled ? 40U : 250U, QS_ALLINPUT);
     }
-
     if (gOverlayWindow) {
         DestroyWindow(gOverlayWindow);
         gOverlayWindow = nullptr;
@@ -1130,7 +1149,7 @@ void installModuleHooks() {
 }
 
 DWORD WINAPI initializeThreadProc(void*) {
-    logLine(L"Sodium+ 2.1.1 LeviLamina Windows x64 client loaded.");
+    logLine(L"Sodium+ 2.1.3 LeviLamina Windows x64 client loaded.");
     writeDefaultConfig();
     scanWindowsPerformanceProfile();
 
@@ -1141,7 +1160,7 @@ DWORD WINAPI initializeThreadProc(void*) {
     reloadConfig();
     installModuleHooks();
     if (!SodiumPlusRenderOptimizationsStart()) {
-        logLine(L"Native entity/chunk render hooks were unavailable; those optimizations remain inactive.");
+        logLine(L"Native entity frustum-culling hooks were unavailable; entity culling remains inactive.");
     }
 
     gOverlayThread = CreateThread(nullptr, 0, overlayThreadProc, nullptr, 0, nullptr);
