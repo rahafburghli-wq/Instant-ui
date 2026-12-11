@@ -124,7 +124,7 @@ jobs:
             - Arke detection disables D3D12 state caches for renderer compatibility.
             - Windows options are edited in `config.ini` beside the DLL.
 
-            **Important limits:** Entity frustum culling and chunk material lookup caching are optional native hooks. They remain inactive if the required symbols or hooks are unavailable. Entity culling skips out-of-frustum entity draws during the player-camera pass only; it does not implement wall occlusion, block-entity culling, or stop entity simulation. The chunk cache avoids repeated terrain-material lookups within a render frame; it does not replace Bedrock's chunk scheduler or make meshing asynchronous. Android and Windows use separate platform-specific graphics APIs and implementations.
+            **Important limits:** Entity frustum culling is an optional native hook. It remains inactive if the required symbols or hooks are unavailable. Entity culling skips out-of-frustum entity draws during the player-camera pass only; it does not implement wall occlusion, block-entity culling, or stop entity simulation. Android and Windows use separate platform-specific graphics APIs and implementations.
 
             Windows CI validates the x64 DLL and `.mcmod` package; live Minecraft GDK runtime testing is still required. Android CI validates ARM64 ELF, preloader registration, package contents and the Bedrock 1.26.70 manifest; real-device testing is still required.
 
