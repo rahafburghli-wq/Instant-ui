@@ -8,6 +8,7 @@ on:
       - "native-mods/bedrock-sodium-levilamina/**"
       - ".github/workflows/build-sodium-plus-levilamina.yml"
       - ".github/workflows/build-bedrock-sodium.yml"
+      - ".github/workflows/release.yml"
       - "lip.toml"
   pull_request:
     branches: [main]
