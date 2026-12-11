@@ -1088,7 +1088,7 @@ void refreshSettingsSchema() {
     entityCullNode.title = "Entity frustum culling";
     entityCullNode.description = gEntityCullingReady.load(std::memory_order_acquire)
         ? "Optional CPU-side AABB/frustum checks skip off-screen entity draws. Off by default; enable and restart Minecraft to install the render hooks. The checks can cost more CPU than they save on some phones, so enable only when they improve your frame time."
-        : "Unavailable on this game binary: required native renderer symbols/hooks were not found. The toggle cannot enable an inactive hook.";
+        : "Not active because it is disabled. Turn it on and restart Minecraft to install the render hooks; if it is still unavailable after restart, this game build did not provide the required renderer symbols.";
     entityCullNode.type = pl::modmenu::ConfigControlTypeV2::Toggle;
     entityCullNode.defaultValue = "false";
     // Keep the requested setting visible even when a game build cannot resolve
