@@ -286,6 +286,15 @@ void installBedrockRenderOptimizations(BedrockSodiumMod& mod,
                                        pl::memory::HookHandle& cameraHook,
                                        pl::memory::HookHandle& basicActorHook,
                                        pl::memory::HookHandle& cameraActorHook) {
+    // Do not attach per-actor detours in the normal FPS-first profile.
+    // The user can opt in and restart to install the render hooks.
+    if (!gEntityFrustumCullingEnabled.load(std::memory_order_acquire)) {
+        gEntityCullingReady.store(false, std::memory_order_release);
+        mod.getSelf().getLogger().info(
+            "Entity frustum culling is off; actor render hooks were not installed.");
+        return;
+    }
+
     auto cameraRender = findGameSymbol(
         gameLibrary,
         "_ZN19LevelRendererCamera6renderER22BaseActorRenderContextRK16ViewRenderObjectR15IClientInstance");
