@@ -82,14 +82,12 @@ struct MaterialCacheEntry {
 
 thread_local std::array<MaterialCacheEntry, 64> tMaterialCache{};
 thread_local std::uint64_t tMaterialCacheGeneration{};
-thread_local std::size_t tMaterialCacheCursor{};
 
 void synchronizeThreadCache() noexcept {
     const auto current = gMaterialCacheGeneration.load(std::memory_order_acquire);
     if (current == tMaterialCacheGeneration) return;
     tMaterialCache.fill({});
     tMaterialCacheGeneration = current;
-    tMaterialCacheCursor = 0;
 }
 
 LL_TYPE_INSTANCE_HOOK(
@@ -104,6 +102,7 @@ LL_TYPE_INSTANCE_HOOK(
 ) {
     LevelRendererCamera* current =
         getCameraType() == LevelRendererCameraType::Player ? this : nullptr;
+    if (current) invalidateMaterialLookupCaches();
     CameraScope scope{current};
     origin(context, renderObject, clientInstance);
 }
@@ -153,15 +152,17 @@ LL_TYPE_INSTANCE_HOOK(
     }
 
     synchronizeThreadCache();
-    for (const auto& entry : tMaterialCache) {
-        if (entry.manager == this && entry.layer == &layer &&
-            entry.lod == lod && entry.material != nullptr) {
-            return *entry.material;
-        }
+    const auto hash =
+        (reinterpret_cast<std::uintptr_t>(this) >> 4) ^
+        (reinterpret_cast<std::uintptr_t>(&layer) >> 4) ^
+        static_cast<std::uintptr_t>(lod);
+    auto& slot = tMaterialCache[hash & (tMaterialCache.size() - 1)];
+    if (slot.manager == this && slot.layer == &layer &&
+        slot.lod == lod && slot.material != nullptr) {
+        return *slot.material;
     }
 
     auto const& material = origin(layer, lod);
-    auto& slot = tMaterialCache[tMaterialCacheCursor++ % tMaterialCache.size()];
     slot = MaterialCacheEntry{this, &layer, lod, &material};
     return material;
 }
@@ -176,6 +177,7 @@ LL_TYPE_INSTANCE_HOOK(
 ) {
     invalidateMaterialLookupCaches();
     origin(assertIfMaterialIsntFound);
+    invalidateMaterialLookupCaches();
 }
 
 LL_TYPE_INSTANCE_HOOK(
@@ -188,6 +190,7 @@ LL_TYPE_INSTANCE_HOOK(
 ) {
     invalidateMaterialLookupCaches();
     origin(variationNames);
+    invalidateMaterialLookupCaches();
 }
 
 LL_TYPE_INSTANCE_HOOK(
@@ -199,6 +202,7 @@ LL_TYPE_INSTANCE_HOOK(
 ) {
     invalidateMaterialLookupCaches();
     origin();
+    invalidateMaterialLookupCaches();
 }
 
 bool gCameraHookInstalled{};
