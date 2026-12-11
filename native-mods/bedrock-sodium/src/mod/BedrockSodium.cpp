@@ -93,7 +93,7 @@ std::atomic<std::uint64_t> gSkippedFramebufferCalls{0};
 std::atomic<float> gFps{0.0f};
 std::atomic<float> gFrameMilliseconds{0.0f};
 
-std::atomic<bool> gEntityFrustumCullingEnabled{true};
+std::atomic<bool> gEntityFrustumCullingEnabled{false};
 std::atomic<bool> gEntityCullingReady{false};
 std::atomic<std::uint64_t> gEntityCulledDrawCalls{0};
 thread_local void* tActivePlayerCamera{};
@@ -235,10 +235,18 @@ struct PlayerCameraScope {
 void cameraRenderDetour(void* self, void* context, const void* renderObject, void* clientInstance) {
     const auto original = functionFrom<CameraRenderFn>(gOriginalCameraRender);
     if (!original) return;
+    // Keep the disabled path as close to the original renderer as possible:
+    // no camera-type query and no entity-frustum work unless the option is enabled.
+    if (!gModuleEnabled.load(std::memory_order_relaxed) ||
+        !gEntityFrustumCullingEnabled.load(std::memory_order_relaxed) ||
+        !gEntityCullingReady.load(std::memory_order_acquire)) {
+        original(self, context, renderObject, clientInstance);
+        return;
+    }
+
     const auto getType = functionFrom<CameraGetTypeFn>(gOriginalCameraGetType);
     // LevelRendererCameraType::Player == 2; shadow and map cameras stay untouched.
-    const bool isPlayerCamera = getType && getType(self) == 2;
-    if (!isPlayerCamera || !gEntityCullingReady.load(std::memory_order_acquire)) {
+    if (!getType || getType(self) != 2) {
         original(self, context, renderObject, clientInstance);
         return;
     }
@@ -1060,10 +1068,10 @@ void refreshSettingsSchema() {
     entityCullNode.category = "graphics";
     entityCullNode.title = "Entity frustum culling";
     entityCullNode.description = gEntityCullingReady.load(std::memory_order_acquire)
-        ? "Skips entity draw calls outside Bedrock's active player-camera frustum. Shadow cameras and entity simulation are left unchanged."
+        ? "Optional optimization: skips off-screen entity draws. It is off by default because bounds checks can cost FPS in scenes with few entities."
         : "Unavailable on this game binary: required native renderer symbols/hooks were not found. The toggle cannot enable an inactive hook.";
     entityCullNode.type = pl::modmenu::ConfigControlTypeV2::Toggle;
-    entityCullNode.defaultValue = "true";
+    entityCullNode.defaultValue = "false";
     // Keep the requested setting visible even when a game build cannot resolve
     // the native hooks. Hook readiness is a separate diagnostic, not the toggle.
     entityCullNode.currentValue =
