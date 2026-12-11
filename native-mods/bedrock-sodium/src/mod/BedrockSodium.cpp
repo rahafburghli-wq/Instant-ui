@@ -233,15 +233,14 @@ struct PlayerCameraScope {
 void cameraRenderDetour(void* self, void* context, const void* renderObject, void* clientInstance) {
     const auto original = functionFrom<CameraRenderFn>(gOriginalCameraRender);
     if (!original) return;
-    if (!gEntityCullingReady.load(std::memory_order_acquire)) {
+    const auto getType = functionFrom<CameraGetTypeFn>(gOriginalCameraGetType);
+    // LevelRendererCameraType::Player == 2; shadow and map cameras stay untouched.
+    const bool isPlayerCamera = getType && getType(self) == 2;
+    if (!isPlayerCamera || !gEntityCullingReady.load(std::memory_order_acquire)) {
         original(self, context, renderObject, clientInstance);
         return;
     }
 
-    // This detour is installed on LevelRendererPlayer::render specifically.
-    // The base LevelRendererCamera::render is virtual and is bypassed by the
-    // player-camera override, so hooking the base method misses normal gameplay
-    // and may appear to stop working when the active screen/camera changes.
     PlayerCameraScope scope{self};
     original(self, context, renderObject, clientInstance);
 }
@@ -269,15 +268,20 @@ void installBedrockRenderOptimizations(BedrockSodiumMod& mod,
                                        pl::memory::HookHandle& cameraActorHook) {
     auto cameraRender = findGameSymbol(
         gameLibrary,
-        "_ZN19LevelRendererPlayer6renderER22BaseActorRenderContextRK16ViewRenderObjectR15IClientInstance");
+        "_ZN19LevelRendererCamera6renderER22BaseActorRenderContextRK16ViewRenderObjectR15IClientInstance");
     if (!cameraRender) {
-        // LevelRendererPlayer overrides the virtual render() method at slot 24
-        // in its primary vtable (counting the two destructor entries). This
-        // keeps the player-camera hook working even when the method symbol is
-        // not exported in libminecraftpe.so.
-        const auto playerRender = pl::memory::resolveVtableFunction(
-            "19LevelRendererPlayer", 24, "libminecraftpe.so");
-        cameraRender = reinterpret_cast<void*>(playerRender);
+        // render() is the 23rd virtual method after the two destructor slots.
+        const auto render = pl::memory::resolveVtableFunction(
+            "19LevelRendererCamera", 24, "libminecraftpe.so");
+        cameraRender = reinterpret_cast<void*>(render);
+    }
+    auto cameraType = findGameSymbol(
+        gameLibrary, "_ZNK19LevelRendererCamera13getCameraTypeEv");
+    if (!cameraType) {
+        // getCameraType() follows the two destructor slots in the base vtable.
+        const auto getType = pl::memory::resolveVtableFunction(
+            "19LevelRendererCamera", 2, "libminecraftpe.so");
+        cameraType = reinterpret_cast<void*>(getType);
     }
     const auto actorRenderBasic = findGameSymbol(
         gameLibrary, "_ZN21ActorRenderDispatcher6renderER22BaseActorRenderContextR5Actorb");
@@ -287,9 +291,10 @@ void installBedrockRenderOptimizations(BedrockSodiumMod& mod,
     const auto cameraIsAabbVisible = findGameSymbol(
         gameLibrary, "_ZNK19LevelRendererCamera13isAABBVisibleERK4AABBb");
 
-    const bool entitySymbolsReady = cameraRender && actorRenderBasic &&
+    const bool entitySymbolsReady = cameraRender && cameraType && actorRenderBasic &&
         actorRenderCamera && actorGetAabb && cameraIsAabbVisible;
     if (entitySymbolsReady) {
+        gOriginalCameraGetType = const_cast<void*>(cameraType);
         gOriginalActorGetAabb = const_cast<void*>(actorGetAabb);
         gOriginalCameraIsAabbVisible = const_cast<void*>(cameraIsAabbVisible);
         cameraHook = pl::memory::HookHandle(
@@ -312,12 +317,12 @@ void installBedrockRenderOptimizations(BedrockSodiumMod& mod,
                 "Entity frustum culling symbols were found but one or more hooks failed; disabled safely.");
         } else {
             mod.getSelf().getLogger().info(
-                "Entity frustum culling is installed on LevelRendererPlayer::render (player camera only; shadow cameras excluded).");
+                "Entity frustum culling is installed on LevelRendererCamera::render and classifies the active camera through getCameraType (player camera only; shadow cameras excluded).");
         }
     } else {
         gEntityCullingReady.store(false, std::memory_order_release);
         mod.getSelf().getLogger().warn(
-            "Entity frustum culling unavailable: LevelRendererPlayer::render or an actor/AABB visibility hook was not found on this game build.");
+            "Entity frustum culling unavailable: LevelRendererCamera::render, getCameraType, or an actor/AABB visibility hook could not be resolved on this game build.");
     }
 
 
