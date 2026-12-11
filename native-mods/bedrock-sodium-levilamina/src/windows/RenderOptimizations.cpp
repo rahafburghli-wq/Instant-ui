@@ -169,19 +169,6 @@ LL_TYPE_INSTANCE_HOOK(
 }
 
 LL_TYPE_INSTANCE_HOOK(
-    SodiumPlusTerrainMaterialAddVariationHook,
-    ll::memory::HookPriority::Highest,
-    TerrainMaterialVariationManager,
-    &TerrainMaterialVariationManager::addVariation,
-    void,
-    std::string const& variationNames
-) {
-    invalidateMaterialLookupCaches();
-    origin(variationNames);
-    invalidateMaterialLookupCaches();
-}
-
-LL_TYPE_INSTANCE_HOOK(
     SodiumPlusTerrainMaterialDestroyHook,
     ll::memory::HookPriority::Highest,
     TerrainMaterialVariationManager,
@@ -197,7 +184,6 @@ bool gCameraHookInstalled{};
 bool gActorBasicHookInstalled{};
 bool gActorCameraHookInstalled{};
 bool gMaterialLookupHookInstalled{};
-bool gMaterialAddVariationHookInstalled{};
 bool gMaterialDestroyHookInstalled{};
 
 void unhookEntityCulling() {
@@ -212,10 +198,8 @@ void unhookEntityCulling() {
 
 void unhookChunkMaterialCache() {
     if (gMaterialLookupHookInstalled) SodiumPlusTerrainMaterialLookupHook::unhook();
-    if (gMaterialAddVariationHookInstalled) SodiumPlusTerrainMaterialAddVariationHook::unhook();
     if (gMaterialDestroyHookInstalled) SodiumPlusTerrainMaterialDestroyHook::unhook();
     gMaterialLookupHookInstalled = false;
-    gMaterialAddVariationHookInstalled = false;
     gMaterialDestroyHookInstalled = false;
     invalidateMaterialLookupCaches();
 }
@@ -238,12 +222,11 @@ bool SodiumPlusRenderOptimizationsStart() {
         gCameraHookInstalled && gActorBasicHookInstalled && gActorCameraHookInstalled;
     if (!entityHooksReady) unhookEntityCulling();
 
-    gMaterialAddVariationHookInstalled = SodiumPlusTerrainMaterialAddVariationHook::hook() == 0;
     gMaterialDestroyHookInstalled = SodiumPlusTerrainMaterialDestroyHook::hook() == 0;
     gMaterialLookupHookInstalled = SodiumPlusTerrainMaterialLookupHook::hook() == 0;
 
     const bool materialHooksReady = gMaterialLookupHookInstalled &&
-        gMaterialAddVariationHookInstalled && gMaterialDestroyHookInstalled;
+        gMaterialDestroyHookInstalled;
     if (!materialHooksReady) unhookChunkMaterialCache();
 
     return entityHooksReady || materialHooksReady;
