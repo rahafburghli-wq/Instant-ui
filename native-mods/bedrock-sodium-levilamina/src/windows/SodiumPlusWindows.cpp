@@ -905,7 +905,10 @@ HRESULT STDMETHODCALLTYPE swapChainPresentDetour(
     void* primary = gPrimarySwapChain.load(std::memory_order_relaxed);
     const UINT interval = gDisableVsync.load(std::memory_order_relaxed) ? 0U : syncInterval;
     const HRESULT result = gOriginalPresent(self, interval, flags);
-    if (SUCCEEDED(result) && (!primary || primary == self)) recordFrame();
+    if (SUCCEEDED(result) && (!primary || primary == self)) {
+        recordFrame();
+        SodiumPlusRenderOptimizationsFrameBoundary();
+    }
     return result;
 }
 
