@@ -1170,7 +1170,7 @@ BedrockSodiumMod::BedrockSodiumMod()
     : mSelf(*ll::mod::NativeMod::current()) {}
 
 bool BedrockSodiumMod::load() {
-    mSelf.getLogger().info("Sodium+ 2.1.5 loaded for Android ARM64 / Minecraft 1.26.70");
+    mSelf.getLogger().info("Sodium+ 2.1.6 loaded for Android ARM64 / Minecraft 1.26.70");
     return true;
 }
 
