@@ -14,6 +14,7 @@
 #include <mc/world/actor/Actor.h>
 #include <mc/world/phys/AABB.h>
 #include <mc/client/game/IClientInstance.h>
+#include <mc/client/player/LocalPlayer.h>
 
 #include <array>
 #include <atomic>
@@ -52,7 +53,8 @@ bool shouldSkipActor(ActorRenderDispatcher& dispatcher,
 
     // Keep the first-person camera actor and local player on the vanilla path.
     IClientInstance& client = static_cast<IClientInstance&>(context.mClientInstance);
-    if (&actor == client.getCameraActor() || &actor == client.getLocalPlayer()) return false;
+    if (&actor == client.getCameraActor() ||
+        &actor == static_cast<Actor*>(client.getLocalPlayer())) return false;
 
     // Passengers and attached actors may extend beyond their own model bounds.
     if (actor.getVehicle() != nullptr) return false;
@@ -167,19 +169,6 @@ LL_TYPE_INSTANCE_HOOK(
 }
 
 LL_TYPE_INSTANCE_HOOK(
-    SodiumPlusTerrainMaterialPopulateHook,
-    ll::memory::HookPriority::Highest,
-    TerrainMaterialVariationManager,
-    &TerrainMaterialVariationManager::populateMaterialList,
-    void,
-    bool assertIfMaterialIsntFound
-) {
-    invalidateMaterialLookupCaches();
-    origin(assertIfMaterialIsntFound);
-    invalidateMaterialLookupCaches();
-}
-
-LL_TYPE_INSTANCE_HOOK(
     SodiumPlusTerrainMaterialAddVariationHook,
     ll::memory::HookPriority::Highest,
     TerrainMaterialVariationManager,
@@ -208,7 +197,6 @@ bool gCameraHookInstalled{};
 bool gActorBasicHookInstalled{};
 bool gActorCameraHookInstalled{};
 bool gMaterialLookupHookInstalled{};
-bool gMaterialPopulateHookInstalled{};
 bool gMaterialAddVariationHookInstalled{};
 bool gMaterialDestroyHookInstalled{};
 
@@ -224,11 +212,9 @@ void unhookEntityCulling() {
 
 void unhookChunkMaterialCache() {
     if (gMaterialLookupHookInstalled) SodiumPlusTerrainMaterialLookupHook::unhook();
-    if (gMaterialPopulateHookInstalled) SodiumPlusTerrainMaterialPopulateHook::unhook();
     if (gMaterialAddVariationHookInstalled) SodiumPlusTerrainMaterialAddVariationHook::unhook();
     if (gMaterialDestroyHookInstalled) SodiumPlusTerrainMaterialDestroyHook::unhook();
     gMaterialLookupHookInstalled = false;
-    gMaterialPopulateHookInstalled = false;
     gMaterialAddVariationHookInstalled = false;
     gMaterialDestroyHookInstalled = false;
     invalidateMaterialLookupCaches();
@@ -252,14 +238,12 @@ bool SodiumPlusRenderOptimizationsStart() {
         gCameraHookInstalled && gActorBasicHookInstalled && gActorCameraHookInstalled;
     if (!entityHooksReady) unhookEntityCulling();
 
-    gMaterialPopulateHookInstalled = SodiumPlusTerrainMaterialPopulateHook::hook() == 0;
     gMaterialAddVariationHookInstalled = SodiumPlusTerrainMaterialAddVariationHook::hook() == 0;
     gMaterialDestroyHookInstalled = SodiumPlusTerrainMaterialDestroyHook::hook() == 0;
     gMaterialLookupHookInstalled = SodiumPlusTerrainMaterialLookupHook::hook() == 0;
 
     const bool materialHooksReady = gMaterialLookupHookInstalled &&
-        gMaterialPopulateHookInstalled && gMaterialAddVariationHookInstalled &&
-        gMaterialDestroyHookInstalled;
+        gMaterialAddVariationHookInstalled && gMaterialDestroyHookInstalled;
     if (!materialHooksReady) unhookChunkMaterialCache();
 
     return entityHooksReady || materialHooksReady;
