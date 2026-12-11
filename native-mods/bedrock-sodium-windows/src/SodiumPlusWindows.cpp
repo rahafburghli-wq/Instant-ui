@@ -206,6 +206,32 @@ std::wstring lowerCopy(std::wstring value) {
     return value;
 }
 
+void scanWindowsPerformanceProfile() {
+    MEMORYSTATUSEX memory{};
+    memory.dwLength = sizeof(memory);
+    std::uint64_t totalMemory = 0;
+    if (GlobalMemoryStatusEx(&memory)) totalMemory = memory.ullTotalPhys;
+    const DWORD processors = GetActiveProcessorCount(ALL_PROCESSOR_GROUPS);
+
+    gTotalPhysicalMemory.store(totalMemory, std::memory_order_relaxed);
+    gLogicalProcessorCount.store(processors, std::memory_order_relaxed);
+
+    constexpr std::uint64_t GiB = 1024ULL * 1024ULL * 1024ULL;
+    PerformanceTier tier = PerformanceTier::Unknown;
+    if (totalMemory >= 5ULL * GiB && processors >= 8) tier = PerformanceTier::High;
+    else if (totalMemory >= 4ULL * GiB && processors >= 6) tier = PerformanceTier::Balanced;
+    else if (totalMemory != 0 || processors != 0) tier = PerformanceTier::Conservative;
+    gPerformanceTier.store(tier, std::memory_order_relaxed);
+
+    const wchar_t* name = L"Unknown";
+    if (tier == PerformanceTier::Conservative) name = L"Conservative";
+    else if (tier == PerformanceTier::Balanced) name = L"Balanced";
+    else if (tier == PerformanceTier::High) name = L"Maximum FPS";
+    logLine(std::wstring(L"Windows performance profile: ") + name +
+            L"; RAM=" + std::to_wstring(totalMemory / GiB) +
+            L" GiB; logical processors=" + std::to_wstring(processors) + L".");
+}
+
 bool detectArkeFolder() {
     std::error_code ec;
     const auto modsDirectory = gModDirectory.parent_path();
@@ -228,12 +254,20 @@ void writeDefaultConfig() {
         return;
     }
     file << L"# Sodium+ Windows GDK settings. Close Minecraft before editing.\n"
-         << L"# Shared D3D12 state caching can also reduce HUD/menu setup overhead.\n"
-         << L"# This is global state-call deduplication, not HUD draw-call skipping.\n"
+         << L"# Automatic mode scans RAM and logical CPU count.\n"
+         << L"auto_optimize=1\n"
+         << L"hud_ui_manual_override=0\n"
          << L"optimize_hud_ui_state_calls=1\n"
+         << L"vsync_manual_override=0\n"
          << L"disable_vsync=0\n"
          << L"hud_enabled=0\n"
+         << L"hud_show_state_stats=0\n"
          << L"hud_refresh_ms=500\n";
+}
+
+void clearCommandStateCache() {
+    std::unique_lock stateLock(gCommandStateMutex);
+    gCommandStates.clear();
 }
 
 void reloadConfig() {
@@ -243,13 +277,20 @@ void reloadConfig() {
 
     const bool previousSkipPipeline = gSkipPipelineState.load(std::memory_order_relaxed);
     const bool previousSkipRoot = gSkipRootSignature.load(std::memory_order_relaxed);
-    bool disableVsync = gDisableVsync.load(std::memory_order_relaxed);
-    bool skipPipeline = previousSkipPipeline;
-    bool skipRoot = previousSkipRoot;
+
+    bool autoOptimize = gAutoOptimize.load(std::memory_order_relaxed);
+    bool manualHudUiOverride = gManualHudUiOverride.load(std::memory_order_relaxed);
+    bool manualVsyncOverride = gManualVsyncOverride.load(std::memory_order_relaxed);
     bool hudUiOptimization = previousSkipPipeline && previousSkipRoot;
-    bool hasHudUiOptimizationSetting = false;
+    bool disableVsync = gDisableVsync.load(std::memory_order_relaxed);
     bool hudEnabled = gHudEnabled.load(std::memory_order_relaxed);
+    bool hudShowStateStats = gHudShowStateStats.load(std::memory_order_relaxed);
     int refresh = gHudRefreshMs.load(std::memory_order_relaxed);
+
+    bool sawHudUiSetting = false;
+    bool sawVsyncSetting = false;
+    bool sawHudUiManualSetting = false;
+    bool sawVsyncManualSetting = false;
 
     std::wstring line;
     while (std::getline(file, line)) {
@@ -260,38 +301,65 @@ void reloadConfig() {
         const auto key = lowerCopy(trim(line.substr(0, equals)));
         const auto value = trim(line.substr(equals + 1));
 
-        if (key == L"disable_vsync") disableVsync = parseBool(value, disableVsync);
-        else if (key == L"optimize_hud_ui_state_calls") {
+        if (key == L"auto_optimize") autoOptimize = parseBool(value, autoOptimize);
+        else if (key == L"hud_ui_manual_override") {
+            manualHudUiOverride = parseBool(value, manualHudUiOverride);
+            sawHudUiManualSetting = true;
+        } else if (key == L"vsync_manual_override") {
+            manualVsyncOverride = parseBool(value, manualVsyncOverride);
+            sawVsyncManualSetting = true;
+        } else if (key == L"optimize_hud_ui_state_calls") {
             hudUiOptimization = parseBool(value, hudUiOptimization);
-            hasHudUiOptimizationSetting = true;
+            sawHudUiSetting = true;
+        } else if (key == L"disable_vsync") {
+            disableVsync = parseBool(value, disableVsync);
+            sawVsyncSetting = true;
         }
-        // Backward compatibility for earlier config.ini files.
-        else if (key == L"skip_redundant_pipeline_state") skipPipeline = parseBool(value, skipPipeline);
-        else if (key == L"skip_redundant_root_signature") skipRoot = parseBool(value, skipRoot);
-        else if (key == L"hud_enabled") hudEnabled = parseBool(value, hudEnabled);
+        // Backward compatibility with the first Windows preview config.
+        else if (key == L"skip_redundant_pipeline_state") {
+            hudUiOptimization = parseBool(value, hudUiOptimization);
+            sawHudUiSetting = true;
+        } else if (key == L"skip_redundant_root_signature") {
+            hudUiOptimization = parseBool(value, hudUiOptimization);
+            sawHudUiSetting = true;
+        } else if (key == L"hud_enabled") hudEnabled = parseBool(value, hudEnabled);
+        else if (key == L"hud_show_state_stats") hudShowStateStats = parseBool(value, hudShowStateStats);
         else if (key == L"hud_refresh_ms") {
             try { refresh = std::clamp(std::stoi(value), 250, 2000); } catch (...) {}
         }
     }
 
-    if (hasHudUiOptimizationSetting) {
-        skipPipeline = hudUiOptimization;
-        skipRoot = hudUiOptimization;
-    }
+    // Older configs had an explicit setting but no separate manual-override flag.
+    if (!sawHudUiManualSetting && sawHudUiSetting) manualHudUiOverride = true;
+    if (!sawVsyncManualSetting && sawVsyncSetting) manualVsyncOverride = true;
+
+    const PerformanceTier tier = gPerformanceTier.load(std::memory_order_relaxed);
+    const bool tierSupportsStateCaching =
+        tier == PerformanceTier::Balanced || tier == PerformanceTier::High;
+    const bool requestedHudOptimization = manualHudUiOverride
+        ? hudUiOptimization
+        : (autoOptimize && tierSupportsStateCaching);
+    const bool requestedDisableVsync = manualVsyncOverride
+        ? disableVsync
+        : (autoOptimize && tier == PerformanceTier::High);
 
     const bool arkePresent = gArkeDetected.load(std::memory_order_relaxed);
-    const bool effectiveSkipPipeline = skipPipeline && !arkePresent;
-    const bool effectiveSkipRoot = skipRoot && !arkePresent;
+    const bool effectiveSkipPipeline = requestedHudOptimization && !arkePresent;
+    const bool effectiveSkipRoot = requestedHudOptimization && !arkePresent;
+
     if (previousSkipPipeline != effectiveSkipPipeline ||
         previousSkipRoot != effectiveSkipRoot) {
-        std::unique_lock stateLock(gCommandStateMutex);
-        gCommandStates.clear();
+        clearCommandStateCache();
     }
 
-    gDisableVsync.store(disableVsync, std::memory_order_relaxed);
+    gAutoOptimize.store(autoOptimize, std::memory_order_relaxed);
+    gManualHudUiOverride.store(manualHudUiOverride, std::memory_order_relaxed);
+    gManualVsyncOverride.store(manualVsyncOverride, std::memory_order_relaxed);
+    gDisableVsync.store(requestedDisableVsync, std::memory_order_relaxed);
     gSkipPipelineState.store(effectiveSkipPipeline, std::memory_order_relaxed);
     gSkipRootSignature.store(effectiveSkipRoot, std::memory_order_relaxed);
     gHudEnabled.store(hudEnabled, std::memory_order_relaxed);
+    gHudShowStateStats.store(hudShowStateStats, std::memory_order_relaxed);
     gHudRefreshMs.store(std::clamp(refresh, 250, 2000), std::memory_order_relaxed);
 }
 
