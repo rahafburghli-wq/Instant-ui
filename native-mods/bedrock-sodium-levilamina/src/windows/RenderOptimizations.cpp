@@ -50,7 +50,7 @@ bool shouldSkipActor(ActorRenderDispatcher& dispatcher,
     if (!camera) return false;
 
     // Keep the first-person camera actor and local player on the vanilla path.
-    auto& client = context.mClientInstance.get();
+    auto& client = context.mClientInstance;
     if (&actor == client.getCameraActor() || &actor == client.getLocalPlayer()) return false;
 
     // Passengers and attached actors may extend beyond their own model bounds.
