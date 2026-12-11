@@ -107,14 +107,21 @@ jobs:
           body: |
             ## Sodium+ 2.1.0 for Minecraft Bedrock 1.26.70
 
-            This standalone release contains exactly one file: the Android ARM64 LeviPack.
+            This release contains separate platform packages:
+            - Android ARM64: `sodium-plus-2.1.0-arm64-v8a.levipack`
+            - Windows GDK x64: `sodium-plus-2.1.0-windows-x64.mcmod` (attached by the Windows build workflow)
 
-            - FPS HUD now starts disabled; configurable 250–2000 ms refresh interval.
+            Android:
+            - The shared GL state-cache switch also reduces redundant state setup in HUD/menu rendering where the same states are reused, as well as in world rendering. It does not skip HUD widgets or reduce vanilla HUD redraw frequency.
+            - FPS/frame-time overlay is disabled by default; its refresh interval is configurable from 250–2000 ms.
             - Optional GL skip counters.
-            - Graphics master switch for skipping redundant GL state calls.
-            - Entity and block-entity culling are not claimed or enabled.
             - Automatic Arke-folder detection disables redundant GL state caches for shader compatibility.
 
-            This preserves the existing Sodium+ Android optimization baseline. No Instant UI, Instant Inventory, or other downloads are bundled. Windows is not included; it requires a separate Windows x64 / LeviLamina / Direct3D 12 port.
+            Windows:
+            - Shared D3D12 state caching for repeated pipeline/root-signature calls is enabled by default and can also reduce setup overhead in HUD/menu command lists.
+            - Optional FPS/frame-time overlay, disabled by default.
+            - Arke detection disables the D3D12 state cache for compatibility.
 
-            ARM64 ELF, preloader registration symbol, LeviPack contents and Bedrock 1.26.70 manifest are validated by this workflow. Real-device behavior remains to be tested.
+            Neither package implements entity/block-entity visibility culling or selective HUD widget/draw-call culling. The Android and Windows packages are separate platform builds. No Instant UI or Instant Inventory files are bundled.
+
+            Android CI validates ARM64 ELF, the preloader registration symbol, LeviPack contents and Bedrock 1.26.70 manifest. Windows CI validates the x64 DLL and .mcmod package. Real-device / live GDK runtime behavior still needs testing.
