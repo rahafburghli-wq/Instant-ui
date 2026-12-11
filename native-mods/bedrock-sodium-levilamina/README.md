@@ -8,7 +8,7 @@ Windows x64 client mod for LeviLamina 26.60.x, targeting Minecraft client 1.26.6
 - Automatic Windows profile based on physical RAM and logical processor count.
 - Optional VSync change for the Maximum FPS profile unless manually overridden.
 - Optional click-through FPS/frame-time overlay, disabled by default.
-- Optional cumulative redundant D3D12 state-call counters.
+- Optional cumulative redundant D3D12 state-call counters; counting is disabled unless the HUD and its state-statistics option are both visible.
 - Arke detection disables state caching as a compatibility precaution.
 
 The HUD/UI option only caches redundant graphics-state setup. It does not cull vanilla HUD widgets or reduce vanilla HUD redraw frequency. Entity culling is frustum-only; wall/terrain occlusion culling and block-entity culling are not included.
