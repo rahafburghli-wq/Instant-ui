@@ -58,7 +58,7 @@ jobs:
         run: |
           set -euo pipefail
           SO="build/bedrock-sodium-arm64/out/arm64-v8a/libbedrock_sodium.so"
-          PACK="build/bedrock-sodium-arm64/sodium-plus-2.1.4-arm64-v8a.levipack"
+          PACK="build/bedrock-sodium-arm64/sodium-plus-2.1.5-arm64-v8a.levipack"
           test -s "$SO"
           test -s "$PACK"
           readelf -h "$SO" | tee /tmp/sodium-plus-elf.txt
@@ -82,7 +82,7 @@ jobs:
               assert manifest["type"] == "preload-native"
               assert manifest["name"] == "Sodium+"
               assert manifest["icon"] == "icon.png"
-              assert manifest["version"] == "2.1.4", manifest["version"]
+              assert manifest["version"] == "2.1.5", manifest["version"]
               assert manifest["entry"] == "libbedrock_sodium.so"
               assert manifest["minecraft_versions"] == ["1.26.70*"]
           PY
@@ -90,21 +90,21 @@ jobs:
       - name: Publish the Sodium+-only release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: sodium-plus-2.1.4-bedrock-1.26.70-only
-          name: Sodium+ 2.1.4 — Bedrock 1.26.70 (Sodium+ only)
+          tag_name: sodium-plus-2.1.5-bedrock-1.26.70-only
+          name: Sodium+ 2.1.5 — Bedrock 1.26.70 (Sodium+ only)
           target_commitish: main
           draft: false
           prerelease: false
           make_latest: true
           overwrite_files: true
           files: |
-            build/bedrock-sodium-arm64/sodium-plus-2.1.4-arm64-v8a.levipack
+            build/bedrock-sodium-arm64/sodium-plus-2.1.5-arm64-v8a.levipack
           body: |
-            ## Sodium+ 2.1.4 for Minecraft Bedrock 1.26.70
+            ## Sodium+ 2.1.5 for Minecraft Bedrock 1.26.70
 
             This release contains two separate platform packages:
-            - **Android ARM64:** `sodium-plus-2.1.4-arm64-v8a.levipack`
-            - **Windows GDK x64:** `sodium-plus-2.1.4-windows-x64.mcmod` (attached by the Windows build workflow)
+            - **Android ARM64:** `sodium-plus-2.1.5-arm64-v8a.levipack`
+            - **Windows GDK x64:** `sodium-plus-2.1.5-windows-x64.mcmod` (attached by the Windows build workflow)
 
             ### Android
             - Automatic profile scans manufacturer/model, SoC, RAM and CPU cores.
