@@ -4,7 +4,7 @@ Windows x64 client mod for LeviLamina 26.60.x, targeting Minecraft client 1.26.6
 
 ## Features
 - D3D12 command-list state caching for repeated pipeline, root-signature, topology, viewport, scissor, blend, stencil and descriptor-heap calls.
-- Entity frustum culling hooks `LevelRendererCamera::render` and checks `getCameraType()` so only the Player-camera pass can skip actors. It uses each actor renderer's bounds and the active player camera's sphere culler; shadow-camera passes are excluded, and entity simulation is never skipped. The config setting is independent of hook readiness. When the FPS HUD's state-statistics option is enabled, it also displays the total number of actor draw calls actually skipped.
+- Entity frustum culling is opt-in and off by default for maximum FPS; enable it only if it improves frame time in your world. When enabled, it hooks `LevelRendererCamera::render` and checks `getCameraType()` so only the Player-camera pass can skip actors. It uses each actor renderer's bounds and the active player camera's sphere culler; shadow-camera passes are excluded, and entity simulation is never skipped. The config setting is independent of hook readiness. When the FPS HUD's state-statistics option is enabled, it also displays the total number of actor draw calls actually skipped.
 - Automatic Windows profile based on physical RAM and logical processor count.
 - Optional VSync change for the Maximum FPS profile unless manually overridden.
 - Optional click-through FPS/frame-time overlay, disabled by default.
@@ -22,7 +22,7 @@ hud_ui_manual_override=0
 optimize_hud_ui_state_calls=1
 vsync_manual_override=0
 disable_vsync=0
-entity_frustum_culling=1
+entity_frustum_culling_opt_in=0
 hud_enabled=0
 hud_show_state_stats=0
 hud_refresh_ms=500
@@ -31,6 +31,7 @@ hud_refresh_ms=500
 - Set `auto_optimize=0` to disable automatic hardware tier selection.
 - For manual state caching, set `hud_ui_manual_override=1` and `optimize_hud_ui_state_calls=1` or `0`.
 - For manual VSync control, set `vsync_manual_override=1` and `disable_vsync=1` or `0`.
+- Set `entity_frustum_culling_opt_in=1` to enable optional CPU-side entity AABB/frustum checks (off by default). The old `entity_frustum_culling` key is intentionally ignored so existing configurations do not re-enable the expensive checks after updating.
 - Set `hud_enabled=1` to show FPS/frame time.
 - Set `hud_show_state_stats=1` to show skipped D3D12 call counts.
 - `hud_refresh_ms` is clamped to 250–2000 ms.
