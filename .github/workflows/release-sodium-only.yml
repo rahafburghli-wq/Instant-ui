@@ -107,21 +107,25 @@ jobs:
           body: |
             ## Sodium+ 2.1.0 for Minecraft Bedrock 1.26.70
 
-            This release contains separate platform packages:
-            - Android ARM64: `sodium-plus-2.1.0-arm64-v8a.levipack`
-            - Windows GDK x64: `sodium-plus-2.1.0-windows-x64.mcmod` (attached by the Windows build workflow)
+            This release contains two separate platform packages:
+            - **Android ARM64:** \`sodium-plus-2.1.0-arm64-v8a.levipack\`
+            - **Windows GDK x64:** \`sodium-plus-2.1.0-windows-x64.mcmod\` (attached by the Windows build workflow)
 
-            Android:
-            - The shared GL state-cache switch also reduces redundant state setup in HUD/menu rendering where the same states are reused, as well as in world rendering. It does not skip HUD widgets or reduce vanilla HUD redraw frequency.
-            - FPS/frame-time overlay is disabled by default; its refresh interval is configurable from 250–2000 ms.
-            - Optional GL skip counters.
-            - Automatic Arke-folder detection disables redundant GL state caches for shader compatibility.
+            ### Android
+            - Automatic profile scans manufacturer/model, SoC, RAM and CPU cores.
+            - Shared EGL/OpenGL ES state caches skip redundant program, active-texture/texture, array-buffer, vertex-array and framebuffer state calls. These can reduce setup overhead in HUD/menu rendering as well as world rendering.
+            - Optional FPS/frame-time overlay and GL skipped-call counters; both are off by default.
+            - Arke detection disables the GL caches for renderer compatibility.
 
-            Windows:
-            - Shared D3D12 state caching for repeated pipeline/root-signature calls is enabled by default and can also reduce setup overhead in HUD/menu command lists.
-            - Optional FPS/frame-time overlay, disabled by default.
-            - Arke detection disables the D3D12 state cache for compatibility.
+            ### Windows GDK
+            - Automatic profile scans total physical RAM and logical processor count.
+            - Shared D3D12 state caches skip redundant pipeline/root-signature, primitive topology, viewport, scissor, blend-factor, stencil-reference and descriptor-heap calls.
+            - Optional FPS/frame-time overlay and D3D12 skipped-call counters; both are off by default.
+            - Arke detection disables D3D12 state caches for renderer compatibility.
+            - Windows options are edited in \`config.ini\` beside the DLL.
 
-            Neither package implements entity/block-entity visibility culling or selective HUD widget/draw-call culling. The Android and Windows packages are separate platform builds. No Instant UI or Instant Inventory files are bundled.
+            **Important limits:** The shared state caches can reduce repeated graphics-state setup during eligible HUD/menu passes. They do not remove vanilla HUD widgets, reduce vanilla HUD redraw frequency, skip HUD draw calls, or implement entity/block-entity visibility culling. Android and Windows use separate platform-specific graphics APIs and implementations.
 
-            Android CI validates ARM64 ELF, the preloader registration symbol, LeviPack contents and Bedrock 1.26.70 manifest. Windows CI validates the x64 DLL and .mcmod package. Real-device / live GDK runtime behavior still needs testing.
+            Windows CI validates the x64 DLL and \`.mcmod\` package; live Minecraft GDK runtime testing is still required. Android CI validates ARM64 ELF, preloader registration, package contents and the Bedrock 1.26.70 manifest; real-device testing is still required.
+
+            No Instant UI or Instant Inventory files are bundled.
