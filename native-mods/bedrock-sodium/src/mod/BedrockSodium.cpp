@@ -451,7 +451,7 @@ void activeTextureDetour(GLenum texture) {
         tTextureCache.activeUnitValid = false; original(texture); return;
     }
     if (tTextureCache.activeUnitValid && tTextureCache.activeUnit == unit) {
-        if (gShowGlStats.load(std::memory_order_relaxed)) gSkippedTextureCalls.fetch_add(1, std::memory_order_relaxed); return;
+        if (gShowFps.load(std::memory_order_relaxed) && gShowGlStats.load(std::memory_order_relaxed)) gSkippedTextureCalls.fetch_add(1, std::memory_order_relaxed); return;
     }
     original(texture);
     tTextureCache.activeUnit = unit;
@@ -469,7 +469,7 @@ void bindTextureDetour(GLenum target, GLuint texture) {
     const auto unit = static_cast<std::size_t>(tTextureCache.activeUnit);
     const auto targetSlot = static_cast<std::size_t>(targetIndex);
     if (tTextureCache.valid[unit][targetSlot] && tTextureCache.bindings[unit][targetSlot] == texture) {
-        if (gShowGlStats.load(std::memory_order_relaxed)) gSkippedTextureCalls.fetch_add(1, std::memory_order_relaxed); return;
+        if (gShowFps.load(std::memory_order_relaxed) && gShowGlStats.load(std::memory_order_relaxed)) gSkippedTextureCalls.fetch_add(1, std::memory_order_relaxed); return;
     }
     original(target, texture);
     tTextureCache.bindings[unit][targetSlot] = texture;
@@ -483,7 +483,7 @@ void deleteTexturesDetour(GLsizei count, const GLuint *textures) {
 }
 
 bool resetSimpleBindingCache(SimpleBindingCache &cache, GLenum bindingQuery) {
-    const EGLContext context = eglGetCurrentContext();
+    const EGLContext context = trackedCurrentContext();
     if (context == EGL_NO_CONTEXT) {
         cache.valid = false;
         return false;
@@ -500,7 +500,7 @@ bool resetSimpleBindingCache(SimpleBindingCache &cache, GLenum bindingQuery) {
 }
 
 bool resetFramebufferCache() {
-    const EGLContext context = eglGetCurrentContext();
+    const EGLContext context = trackedCurrentContext();
     if (context == EGL_NO_CONTEXT) {
         tFramebufferCache.valid = false;
         return false;
@@ -548,7 +548,7 @@ void bindBufferDetour(GLenum target, GLuint buffer) {
         return;
     }
     if (tArrayBufferCache.value == buffer) {
-        if (gShowGlStats.load(std::memory_order_relaxed)) gSkippedBufferCalls.fetch_add(1, std::memory_order_relaxed);
+        if (gShowFps.load(std::memory_order_relaxed) && gShowGlStats.load(std::memory_order_relaxed)) gSkippedBufferCalls.fetch_add(1, std::memory_order_relaxed);
         return;
     }
     original(target, buffer);
@@ -579,7 +579,7 @@ void bindVertexArrayDetour(GLuint array) {
         return;
     }
     if (tVertexArrayCache.value == array) {
-        if (gShowGlStats.load(std::memory_order_relaxed)) gSkippedVertexArrayCalls.fetch_add(1, std::memory_order_relaxed);
+        if (gShowFps.load(std::memory_order_relaxed) && gShowGlStats.load(std::memory_order_relaxed)) gSkippedVertexArrayCalls.fetch_add(1, std::memory_order_relaxed);
         return;
     }
     original(array);
@@ -624,7 +624,7 @@ void bindFramebufferDetour(GLenum target, GLuint framebuffer) {
         redundant = tFramebufferCache.read == framebuffer;
     }
     if (redundant) {
-        if (gShowGlStats.load(std::memory_order_relaxed)) gSkippedFramebufferCalls.fetch_add(1, std::memory_order_relaxed);
+        if (gShowFps.load(std::memory_order_relaxed) && gShowGlStats.load(std::memory_order_relaxed)) gSkippedFramebufferCalls.fetch_add(1, std::memory_order_relaxed);
         return;
     }
     original(target, framebuffer);
@@ -658,7 +658,7 @@ void useProgramDetour(GLuint program) {
         return;
     }
 
-    const EGLContext context = eglGetCurrentContext();
+    const EGLContext context = trackedCurrentContext();
     if (context == EGL_NO_CONTEXT) {
         tProgramCache.valid = false;
         original(program);
@@ -668,7 +668,7 @@ void useProgramDetour(GLuint program) {
     const std::uint64_t epoch = gContextEpoch.load(std::memory_order_relaxed);
     if (tProgramCache.valid && tProgramCache.context == context &&
         tProgramCache.epoch == epoch && tProgramCache.program == program) {
-        if (gShowGlStats.load(std::memory_order_relaxed)) gSkippedProgramBinds.fetch_add(1, std::memory_order_relaxed);
+        if (gShowFps.load(std::memory_order_relaxed) && gShowGlStats.load(std::memory_order_relaxed)) gSkippedProgramBinds.fetch_add(1, std::memory_order_relaxed);
         return;
     }
 
