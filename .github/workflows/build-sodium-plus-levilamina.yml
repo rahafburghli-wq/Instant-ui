@@ -9,6 +9,7 @@ on:
       - ".github/workflows/build-sodium-plus-levilamina.yml"
       - ".github/workflows/build-bedrock-sodium.yml"
       - ".github/workflows/release.yml"
+      - ".github/workflows/release-sodium-only.yml"
       - "lip.toml"
   pull_request:
     branches: [main]
