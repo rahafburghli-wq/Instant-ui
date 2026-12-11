@@ -1,27 +1,31 @@
 format = 4
 id = "github.com/rahafburghli-wq/Instant-ui"
-version = "2.1.0"
+version = "2.1.1"
 
 [info]
 name = "Sodium+"
-description = "Adaptive FPS profiles and graphics-state optimizations for Minecraft Bedrock 1.26.70 on LeviLauncher Android ARM64 and Windows GDK x64."
+description = "Adaptive FPS profiles for Minecraft Bedrock: Android ARM64 LeviLauncher Preloader and Windows x64 LeviLamina client (26.60.x)."
 tags = ["optimization", "utility"]
 logo = "https://raw.githubusercontent.com/rahafburghli-wq/Instant-ui/main/native-mods/bedrock-sodium/icon.png"
 
-# Android native preloader build
+# Android ARM64 — keep the published LeviLauncher Preloader package unchanged.
 [[variants.""]]
 side = "client"
 platform = "android-arm64"
 
 [[variants."".assets]]
 type = "mcmod"
-urls = ["https://github.com/rahafburghli-wq/Instant-ui/releases/download/v{{version}}/sodium-plus-{{version}}-android-arm64.mcmod"]
+urls = ["https://github.com/rahafburghli-wq/Instant-ui/releases/download/v2.1.0/sodium-plus-2.1.0-android-arm64.mcmod"]
 
-# Windows GDK native-loader build
+# Windows x64 — real LeviLamina client mod (not the LeviLauncher preloader DLL).
 [[variants.""]]
 side = "client"
 platform = "win-x64"
 
+[variants."".deps]
+"github.com/LiteLDev/LeviLamina" = ">26.60.6 <26.61.0"
+
 [[variants."".assets]]
-type = "mcmod"
-urls = ["https://github.com/rahafburghli-wq/Instant-ui/releases/download/v{{version}}/sodium-plus-{{version}}-windows-x64-lip.mcmod"]
+type = "zip"
+urls = ["https://github.com/rahafburghli-wq/Instant-ui/releases/download/v{{version}}/sodium-plus-{{version}}-windows-x64-levilamina.zip"]
+place = [{ src = "sodium-plus/", dest = "mods/sodium-plus/" }]
