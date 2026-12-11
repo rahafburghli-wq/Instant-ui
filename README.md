@@ -31,4 +31,10 @@ This is a native Bedrock optimization layer inspired by Sodium, not the Java Edi
 
 The FPS HUD now starts off, has a configurable 250–2000 ms refresh interval, and its GL counters are optional. The graphics master switch controls redundant GL state-call culling only; it does not cull entities or block entities. When an `mods/arke` directory is detected, Sodium+ automatically keeps its GL state caches disabled.
 
-Sodium+ has two separate LeviLauncher native-preloader builds: Android ARM64 (`.levipack`) using EGL/OpenGL ES, and Windows GDK x64 (`.mcmod`) using Direct3D 12. They are separate platform implementations and neither declares a LeviLamina dependency. The LeviMC catalog metadata in `lip.toml` exposes `android-arm64` and `win-x64` client variants with dedicated package archives. A versioned catalog release is produced by `.github/workflows/publish-sodium-plus-levimc.yml`.
+Sodium+ now has separate loader-specific builds:
+
+- **Android ARM64 / LeviLauncher Preloader:** `.levipack` and catalog package from Sodium+ 2.1.0, targeting Bedrock 1.26.70 and using EGL/OpenGL ES.
+- **Windows GDK x64 / LeviLauncher Preloader:** legacy native `.mcmod` from Sodium+ 2.1.0, targeting Bedrock 1.26.70 and using Direct3D 12.
+- **Windows x64 / LeviLamina client:** new native client mod under `native-mods/bedrock-sodium-levilamina/`, targeting LeviLamina 26.60.x and its Minecraft 1.26.60.5 client. This is a real `LL_REGISTER_MOD` module and uses LeviLamina's load/enable/disable lifecycle.
+
+The Resource Hub metadata is versioned in `lip.toml`. The Windows listing now selects the LeviLamina client variant; the Android listing continues to use the existing Android ARM64 package. The Windows LeviLamina build and release are handled by `.github/workflows/build-sodium-plus-levilamina.yml`. CI success verifies compilation and package layout; in-game testing on a real LeviLamina instance is still needed.
