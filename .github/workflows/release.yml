@@ -4,7 +4,6 @@ on:
   push:
     branches: [main]
     paths:
-      - "native-mods/bedrock-sodium/**"
       - "ui/**"
       - "manifest.json"
       - "tools/build_pack.py"
