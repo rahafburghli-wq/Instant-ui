@@ -1,0 +1,7 @@
+{
+  "name": "Sodium+",
+  "entry": "sodium-plus.dll",
+  "version": "2.1.0",
+  "type": "preload-native",
+  "author": "Instant UI Project"
+}
