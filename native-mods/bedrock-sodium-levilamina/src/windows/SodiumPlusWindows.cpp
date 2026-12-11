@@ -461,7 +461,7 @@ void STDMETHODCALLTYPE setPipelineStateDetour(
     if (commandStateMatches(self, [pipelineState](const CommandState& state) {
             return state.pipelineKnown && state.pipelineState == pipelineState;
         })) {
-        if (gHudShowStateStats.load(std::memory_order_relaxed)) gSkippedPipelineStateCalls.fetch_add(1, std::memory_order_relaxed);
+        if (gHudEnabled.load(std::memory_order_relaxed) && gHudShowStateStats.load(std::memory_order_relaxed)) gSkippedPipelineStateCalls.fetch_add(1, std::memory_order_relaxed);
         return;
     }
     original(self, pipelineState);
@@ -483,7 +483,7 @@ void STDMETHODCALLTYPE setGraphicsRootSignatureDetour(
     if (commandStateMatches(self, [rootSignature](const CommandState& state) {
             return state.rootSignatureKnown && state.graphicsRootSignature == rootSignature;
         })) {
-        if (gHudShowStateStats.load(std::memory_order_relaxed)) gSkippedRootSignatureCalls.fetch_add(1, std::memory_order_relaxed);
+        if (gHudEnabled.load(std::memory_order_relaxed) && gHudShowStateStats.load(std::memory_order_relaxed)) gSkippedRootSignatureCalls.fetch_add(1, std::memory_order_relaxed);
         return;
     }
     original(self, rootSignature);
@@ -504,7 +504,7 @@ void STDMETHODCALLTYPE setPrimitiveTopologyDetour(
     if (commandStateMatches(self, [topology](const CommandState& state) {
             return state.primitiveTopologyKnown && state.primitiveTopology == topology;
         })) {
-        if (gHudShowStateStats.load(std::memory_order_relaxed)) gSkippedTopologyCalls.fetch_add(1, std::memory_order_relaxed);
+        if (gHudEnabled.load(std::memory_order_relaxed) && gHudShowStateStats.load(std::memory_order_relaxed)) gSkippedTopologyCalls.fetch_add(1, std::memory_order_relaxed);
         return;
     }
     original(self, topology);
@@ -531,7 +531,7 @@ void STDMETHODCALLTYPE setViewportsDetour(
                 (count == 0 || std::memcmp(state.viewports.data(), viewports,
                     count * sizeof(D3D12_VIEWPORT)) == 0);
         })) {
-        if (gHudShowStateStats.load(std::memory_order_relaxed)) gSkippedViewportCalls.fetch_add(1, std::memory_order_relaxed);
+        if (gHudEnabled.load(std::memory_order_relaxed) && gHudShowStateStats.load(std::memory_order_relaxed)) gSkippedViewportCalls.fetch_add(1, std::memory_order_relaxed);
         return;
     }
     original(self, count, viewports);
@@ -559,7 +559,7 @@ void STDMETHODCALLTYPE setScissorRectsDetour(
                 (count == 0 || std::memcmp(state.scissorRects.data(), rects,
                     count * sizeof(D3D12_RECT)) == 0);
         })) {
-        if (gHudShowStateStats.load(std::memory_order_relaxed)) gSkippedScissorCalls.fetch_add(1, std::memory_order_relaxed);
+        if (gHudEnabled.load(std::memory_order_relaxed) && gHudShowStateStats.load(std::memory_order_relaxed)) gSkippedScissorCalls.fetch_add(1, std::memory_order_relaxed);
         return;
     }
     original(self, count, rects);
@@ -586,7 +586,7 @@ void STDMETHODCALLTYPE setBlendFactorDetour(
                 std::memcmp(state.blendFactor.data(), requested.data(),
                     sizeof(FLOAT) * requested.size()) == 0;
         })) {
-        if (gHudShowStateStats.load(std::memory_order_relaxed)) gSkippedBlendFactorCalls.fetch_add(1, std::memory_order_relaxed);
+        if (gHudEnabled.load(std::memory_order_relaxed) && gHudShowStateStats.load(std::memory_order_relaxed)) gSkippedBlendFactorCalls.fetch_add(1, std::memory_order_relaxed);
         return;
     }
     original(self, factor);
@@ -607,7 +607,7 @@ void STDMETHODCALLTYPE setStencilReferenceDetour(
     if (commandStateMatches(self, [reference](const CommandState& state) {
             return state.stencilReferenceKnown && state.stencilReference == reference;
         })) {
-        if (gHudShowStateStats.load(std::memory_order_relaxed)) gSkippedStencilCalls.fetch_add(1, std::memory_order_relaxed);
+        if (gHudEnabled.load(std::memory_order_relaxed) && gHudShowStateStats.load(std::memory_order_relaxed)) gSkippedStencilCalls.fetch_add(1, std::memory_order_relaxed);
         return;
     }
     original(self, reference);
@@ -634,7 +634,7 @@ void STDMETHODCALLTYPE setDescriptorHeapsDetour(
                 (count == 0 || std::equal(state.descriptorHeaps.begin(),
                     state.descriptorHeaps.begin() + count, heaps));
         })) {
-        if (gHudShowStateStats.load(std::memory_order_relaxed)) gSkippedDescriptorHeapCalls.fetch_add(1, std::memory_order_relaxed);
+        if (gHudEnabled.load(std::memory_order_relaxed) && gHudShowStateStats.load(std::memory_order_relaxed)) gSkippedDescriptorHeapCalls.fetch_add(1, std::memory_order_relaxed);
         return;
     }
     original(self, count, heaps);
