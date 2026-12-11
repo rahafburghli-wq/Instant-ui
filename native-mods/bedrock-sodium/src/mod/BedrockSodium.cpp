@@ -723,8 +723,8 @@ void refreshSettingsSchema() {
                     "Detects your Android device and selects a safe performance profile.")
           .category("graphics", "Graphics optimizations",
                     "Controls redundant graphics-state calls. Entity visibility culling is not exposed by the current safe hooks.")
-          .category("hud", "HUD optimizations",
-                    "The performance HUD is optional and starts disabled to avoid interfering with menus.")
+          .category("hud", "HUD / UI optimizations",
+                    "Shared GL state caching can reduce repeated state setup in HUD and menus as well as the rest of the renderer. It does not skip HUD widgets or redraws.")
           .defaultCategory("automatic");
 
     pl::modmenu::ConfigNodeV2 autoNode;
@@ -807,7 +807,7 @@ void refreshSettingsSchema() {
     hudRefreshNode.key = "hud_refresh_ms";
     hudRefreshNode.category = "hud";
     hudRefreshNode.title = "HUD refresh interval";
-    hudRefreshNode.description = "How often the on-screen HUD is refreshed. Higher values reduce overlay update work.";
+    hudRefreshNode.description = "Refresh interval for Sodium+'s own FPS overlay only. Higher values reduce overlay update work; this does not change Minecraft's HUD refresh rate.";
     hudRefreshNode.type = pl::modmenu::ConfigControlTypeV2::SliderInt;
     hudRefreshNode.defaultValue = "500";
     hudRefreshNode.currentValue = std::to_string(gHudRefreshMs.load(std::memory_order_relaxed));
@@ -833,14 +833,17 @@ void refreshSettingsSchema() {
     pl::modmenu::ConfigNodeV2 stateCullNode;
     stateCullNode.id = "state_call_culling";
     stateCullNode.key = "state_call_culling";
-    stateCullNode.category = "graphics";
-    stateCullNode.title = "Cull redundant GL state calls";
-    stateCullNode.description = "Skips duplicate program, texture, buffer, vertex-array and framebuffer state calls when their complete hook sets are available. This is not entity culling.";
+    stateCullNode.category = "hud";
+    stateCullNode.title = "Optimize HUD / UI graphics state";
+    stateCullNode.description = "Skips redundant program, texture, array-buffer, vertex-array and framebuffer state changes across the renderer. This can also reduce setup overhead during HUD/menu draws; it does not skip draw calls, widgets or entity rendering.";
     stateCullNode.type = pl::modmenu::ConfigControlTypeV2::Toggle;
     stateCullNode.defaultValue = "true";
     stateCullNode.currentValue = gStateCallCulling.load(std::memory_order_relaxed) ? "true" : "false";
     stateCullNode.hasCurrentValue = true;
     schema.node(std::move(stateCullNode));
+
+    addInfoNode(schema, "hud_ui_optimization_scope", "hud", "HUD / UI optimization scope",
+                "This uses shared renderer-state caches, not a HUD-only hook. HUD and menu passes can benefit when they repeat the same GL states, but vanilla widget redraw frequency and draw count are unchanged. Automatic profiles enable supported caches on Balanced / Maximum FPS devices; Arke forces them off.");
 
     addInfoNode(schema, "entity_culling_status", "graphics", "Entity / block-entity culling",
                 "Not enabled: the current safe hook set does not expose Bedrock's entity visibility list. Sodium+ will not hide entities or block entities through generic GL calls.");
