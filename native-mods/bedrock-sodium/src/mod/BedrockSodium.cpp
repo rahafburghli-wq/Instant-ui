@@ -93,7 +93,7 @@ std::atomic<std::uint64_t> gSkippedFramebufferCalls{0};
 std::atomic<float> gFps{0.0f};
 std::atomic<float> gFrameMilliseconds{0.0f};
 
-std::atomic<bool> gEntityFrustumCullingEnabled{true};
+std::atomic<bool> gEntityFrustumCullingEnabled{false};
 std::atomic<bool> gEntityCullingReady{false};
 std::atomic<std::uint64_t> gEntityCulledDrawCalls{0};
 thread_local std::uint64_t tEntityCulledDrawCallsThisPass{};
@@ -857,7 +857,7 @@ void onConfigChanged(std::string_view, std::string_view key,
         gVertexArrayBindCache.store(allowed && gVertexArrayBindCacheReady.load(std::memory_order_acquire), std::memory_order_relaxed);
         gFramebufferBindCache.store(allowed && gFramebufferBindCacheReady.load(std::memory_order_acquire), std::memory_order_relaxed);
         invalidateGlStateCaches();
-    } else if (key == "entity_frustum_culling") {
+    } else if (key == "entity_frustum_culling_opt_in") {
         gEntityFrustumCullingEnabled.store(enabled, std::memory_order_release);
     } else if (key == "disable_vsync") {
         gManualVsyncOverride.store(true, std::memory_order_relaxed);
@@ -1073,15 +1073,15 @@ void refreshSettingsSchema() {
                 "This uses shared renderer-state caches, not a HUD-only hook. HUD and menu passes can benefit when they repeat the same GL states, but vanilla widget redraw frequency and draw count are unchanged. Automatic profiles enable supported caches on Balanced / Maximum FPS devices; Arke forces them off.");
 
     pl::modmenu::ConfigNodeV2 entityCullNode;
-    entityCullNode.id = "entity_frustum_culling";
-    entityCullNode.key = "entity_frustum_culling";
+    entityCullNode.id = "entity_frustum_culling_opt_in";
+    entityCullNode.key = "entity_frustum_culling_opt_in";
     entityCullNode.category = "graphics";
     entityCullNode.title = "Entity frustum culling";
     entityCullNode.description = gEntityCullingReady.load(std::memory_order_acquire)
-        ? "Skips entity draw calls outside Bedrock's active player-camera frustum. Shadow cameras and entity simulation are left unchanged."
+        ? "Optional CPU-side AABB/frustum checks skip off-screen entity draws. Off by default because the checks can cost more CPU than they save on some phones; enable only when it improves your frame time."
         : "Unavailable on this game binary: required native renderer symbols/hooks were not found. The toggle cannot enable an inactive hook.";
     entityCullNode.type = pl::modmenu::ConfigControlTypeV2::Toggle;
-    entityCullNode.defaultValue = "true";
+    entityCullNode.defaultValue = "false";
     // Keep the requested setting visible even when a game build cannot resolve
     // the native hooks. Hook readiness is a separate diagnostic, not the toggle.
     entityCullNode.currentValue =
