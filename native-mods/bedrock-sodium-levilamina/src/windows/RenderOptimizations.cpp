@@ -8,7 +8,7 @@
 #include <mc/client/renderer/actor/ActorRenderDispatcher.h>
 #include <mc/client/renderer/actor/ActorRenderer.h>
 #include <mc/client/renderer/game/LevelRendererCamera.h>
-#include <mc/client/renderer/game/LevelRendererCameraType.h>
+#include <mc/client/renderer/game/LevelRendererPlayer.h>
 #include <mc/deps/core/math/Vec2.h>
 #include <mc/deps/core/math/Vec3.h>
 #include <mc/world/actor/Actor.h>
@@ -16,6 +16,7 @@
 
 #include <atomic>
 #include <cmath>
+#include <cstdint>
 #include <utility>
 
 namespace {
@@ -25,6 +26,7 @@ using ActorRenderCamera = void (ActorRenderDispatcher::*)(
     BaseActorRenderContext&, Actor&, Vec3 const&, Vec3 const&, Vec2 const&, bool);
 
 std::atomic<bool> gEntityFrustumCullingEnabled{true};
+std::atomic<std::uint64_t> gEntityCulledDrawCalls{0};
 thread_local LevelRendererCamera* tActivePlayerCamera = nullptr;
 
 struct CameraScope {
@@ -60,22 +62,26 @@ bool shouldSkipActor(ActorRenderDispatcher& dispatcher,
         halfExtent.y * halfExtent.y +
         halfExtent.z * halfExtent.z);
 
-    return !camera->cullerIsVisible(bounds.center(), radius);
+    if (camera->cullerIsVisible(bounds.center(), radius)) return false;
+    gEntityCulledDrawCalls.fetch_add(1, std::memory_order_relaxed);
+    return true;
 }
 
 LL_TYPE_INSTANCE_HOOK(
     SodiumPlusPlayerCameraRenderHook,
     ll::memory::HookPriority::High,
-    LevelRendererCamera,
-    &LevelRendererCamera::$render,
+    LevelRendererPlayer,
+    &LevelRendererPlayer::$render,
     void,
     BaseActorRenderContext& context,
     ViewRenderObject const& renderObject,
     IClientInstance& clientInstance
 ) {
-    LevelRendererCamera* current =
-        getCameraType() == LevelRendererCameraType::Player ? this : nullptr;
-    CameraScope scope{current};
+    // The player camera overrides the base virtual render method. Hooking
+    // LevelRendererCamera::render misses this path after virtual dispatch.
+    // This hook is specific to LevelRendererPlayer, so its active camera is
+    // unambiguously the gameplay camera (shadow cameras use another class).
+    CameraScope scope{static_cast<LevelRendererCamera*>(this)};
     origin(context, renderObject, clientInstance);
 }
 
