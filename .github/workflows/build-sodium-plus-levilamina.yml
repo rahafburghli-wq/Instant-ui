@@ -76,7 +76,7 @@ jobs:
         run: |
           set -euo pipefail
           SO="build/bedrock-sodium-arm64/out/arm64-v8a/libbedrock_sodium.so"
-          PACK="build/bedrock-sodium-arm64/sodium-plus-2.1.8-arm64-v8a.levipack"
+          PACK="build/bedrock-sodium-arm64/sodium-plus-2.1.9-arm64-v8a.levipack"
           test -s "$SO"
           test -s "$PACK"
           readelf -h "$SO" | tee /tmp/sodium-plus-android-elf.txt
@@ -96,7 +96,7 @@ jobs:
               manifest = json.loads(archive.read("bedrock_sodium/manifest.json"))
               assert manifest["type"] == "preload-native"
               assert manifest["name"] == "Sodium+"
-              assert manifest["version"] == "2.1.8", manifest["version"]
+              assert manifest["version"] == "2.1.9", manifest["version"]
               assert manifest["minecraft_versions"] == ["1.26.70*"]
           PY
 
@@ -104,7 +104,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: sodium-plus-android-arm64-levipack
-          path: build/bedrock-sodium-arm64/sodium-plus-2.1.8-arm64-v8a.levipack
+          path: build/bedrock-sodium-arm64/sodium-plus-2.1.9-arm64-v8a.levipack
           if-no-files-found: error
           retention-days: 7
 
@@ -161,7 +161,7 @@ jobs:
 
           $manifest = Get-Content $manifestPath -Raw | ConvertFrom-Json
           if ($manifest.type -ne "native") { throw "Expected LeviLamina native manifest." }
-          if ($manifest.version -ne "2.1.8") { throw "Expected Sodium+ 2.1.8 manifest version; got $($manifest.version)." }
+          if ($manifest.version -ne "2.1.9") { throw "Expected Sodium+ 2.1.9 manifest version; got $($manifest.version)." }
           if (!$manifest.entry) { throw "Manifest has no native entry." }
           $entryPath = Join-Path $packageDir $manifest.entry
           if (!(Test-Path $entryPath)) { throw "Native entry DLL missing: $entryPath" }
@@ -179,20 +179,20 @@ jobs:
           }
 
           New-Item -ItemType Directory -Force -Path "dist" | Out-Null
-          Compress-Archive -Path $packageDir -DestinationPath "dist/sodium-plus-2.1.8-windows-x64-levilamina.zip" -Force
-          if (!(Test-Path "dist/sodium-plus-2.1.8-windows-x64-levilamina.zip")) { throw "ZIP package was not created." }
+          Compress-Archive -Path $packageDir -DestinationPath "dist/sodium-plus-2.1.9-windows-x64-levilamina.zip" -Force
+          if (!(Test-Path "dist/sodium-plus-2.1.9-windows-x64-levilamina.zip")) { throw "ZIP package was not created." }
 
       - name: Upload Windows LeviLamina package
         uses: actions/upload-artifact@v4
         with:
           name: sodium-plus-windows-x64-levilamina
-          path: dist/sodium-plus-2.1.8-windows-x64-levilamina.zip
+          path: dist/sodium-plus-2.1.9-windows-x64-levilamina.zip
           if-no-files-found: error
           retention-days: 7
 
   publish:
     if: github.event_name == 'push'
-    name: Publish combined Sodium+ 2.1.8 release
+    name: Publish combined Sodium+ 2.1.9 release
     needs: [build-android, build-windows]
     runs-on: ubuntu-latest
     permissions:
@@ -214,34 +214,34 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          test -s dist/android/sodium-plus-2.1.8-arm64-v8a.levipack
-          test -s dist/windows/sodium-plus-2.1.8-windows-x64-levilamina.zip
-          unzip -t dist/android/sodium-plus-2.1.8-arm64-v8a.levipack
-          unzip -t dist/windows/sodium-plus-2.1.8-windows-x64-levilamina.zip
+          test -s dist/android/sodium-plus-2.1.9-arm64-v8a.levipack
+          test -s dist/windows/sodium-plus-2.1.9-windows-x64-levilamina.zip
+          unzip -t dist/android/sodium-plus-2.1.9-arm64-v8a.levipack
+          unzip -t dist/windows/sodium-plus-2.1.9-windows-x64-levilamina.zip
 
       - name: Publish combined release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v2.1.8
+          tag_name: v2.1.9
           target_commitish: ${{ github.sha }}
-          name: Sodium+ 2.1.8 - Android + Windows LeviLamina
+          name: Sodium+ 2.1.9 - Android + Windows LeviLamina
           make_latest: true
           draft: false
           prerelease: false
           overwrite_files: true
           fail_on_unmatched_files: true
           files: |
-            dist/android/sodium-plus-2.1.8-arm64-v8a.levipack
-            dist/windows/sodium-plus-2.1.8-windows-x64-levilamina.zip
+            dist/android/sodium-plus-2.1.9-arm64-v8a.levipack
+            dist/windows/sodium-plus-2.1.9-windows-x64-levilamina.zip
           body: |
-            ## Sodium+ 2.1.8 - combined platform release
+            ## Sodium+ 2.1.9 - combined platform release
 
-            - Android ARM64: LeviLauncher native preloader, Minecraft Bedrock 1.26.70; install sodium-plus-2.1.8-arm64-v8a.levipack.
-            - Windows x64: LeviLamina 26.60.x, Minecraft client 1.26.60.5; install the contents of sodium-plus-2.1.8-windows-x64-levilamina.zip in the LeviLamina mods directory.
+            - Android ARM64: LeviLauncher native preloader, Minecraft Bedrock 1.26.70; install sodium-plus-2.1.9-arm64-v8a.levipack.
+            - Windows x64: LeviLamina 26.60.x, Minecraft client 1.26.60.5; install the contents of sodium-plus-2.1.9-windows-x64-levilamina.zip in the LeviLamina mods directory.
 
-            Render optimizations:
-            - Entity frustum culling uses Bedrock's active player-camera bounds checks. Shadow-camera passes and entity simulation remain untouched.
-            - Wall/terrain occlusion culling and block-entity culling are not included.
-            - Android render hooks activate only when the matching native game symbols are exported and all required hooks install; otherwise they stay inactive.
+            Rendering exclusions:
+            - No entity frustum culling or entity-render skipping is included.
+            - No chunk-material cache, chunk-render cache, or chunk-renderer hooks are included.
+            - Bedrock's normal entity, block-entity, and chunk rendering paths remain unchanged.
 
-            The two platform packages target different Bedrock versions, as listed above. CI compilation and package validation are not a substitute for live in-game testing on each platform.
+            Android keeps its earlier EGL/OpenGL state-call caches; Windows keeps its D3D12 command-list state cache. These only skip redundant graphics-state setup calls. CI compilation and package validation are not a substitute for live in-game testing on each platform.
