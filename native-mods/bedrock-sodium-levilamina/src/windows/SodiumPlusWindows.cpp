@@ -182,7 +182,7 @@ std::atomic<std::uint64_t> gSkippedDescriptorHeapCalls{0};
 
 HWND gOverlayWindow = nullptr;
 std::mutex gHudTextMutex;
-std::wstring gHudText = L"Sodium+ 2.1.7 | Waiting for frames";
+std::wstring gHudText = L"Sodium+ 2.1.8 | Waiting for frames";
 
 std::int64_t nowNs() {
     return std::chrono::duration_cast<std::chrono::nanoseconds>(
@@ -415,21 +415,23 @@ bool createHook(void* target, void* detour, void** original, const wchar_t* labe
 std::shared_ptr<CommandStateEntry> getCommandStateEntry(ID3D12GraphicsCommandList* list) {
     if (!list) return {};
 
-    // TLS weak references avoid global-map locking on the common path without
-    // retaining command-list state after the mod is stopped.
+    // Keep only the most recently used command list in TLS. Command-list
+    // recording usually emits many state calls to one list in a row; this avoids
+    // a hash lookup and prevents a per-thread map from growing with transient lists.
     thread_local std::uint64_t cacheGeneration = 0;
-    thread_local std::unordered_map<
-        ID3D12GraphicsCommandList*, std::weak_ptr<CommandStateEntry>> localEntries;
+    thread_local ID3D12GraphicsCommandList* cachedList = nullptr;
+    thread_local std::weak_ptr<CommandStateEntry> cachedEntry;
 
     const std::uint64_t generation =
         gCommandStateGeneration.load(std::memory_order_acquire);
     if (cacheGeneration != generation) {
-        localEntries.clear();
+        cachedList = nullptr;
+        cachedEntry.reset();
         cacheGeneration = generation;
     }
 
-    auto& local = localEntries[list];
-    std::shared_ptr<CommandStateEntry> entry = local.lock();
+    std::shared_ptr<CommandStateEntry> entry;
+    if (cachedList == list) entry = cachedEntry.lock();
     if (!entry) {
         {
             std::shared_lock mapLock(gCommandStateMapMutex);
@@ -442,7 +444,8 @@ std::shared_ptr<CommandStateEntry> getCommandStateEntry(ID3D12GraphicsCommandLis
             if (!stored) stored = std::make_shared<CommandStateEntry>();
             entry = stored;
         }
-        local = entry;
+        cachedList = list;
+        cachedEntry = entry;
     }
 
     const DWORD currentThread = GetCurrentThreadId();
@@ -499,14 +502,15 @@ void resetCommandState(ID3D12GraphicsCommandList* list, ID3D12PipelineState* pip
     });
 }
 
-void STDMETHODCALLTYPE commandListResetDetour(
+HRESULT STDMETHODCALLTYPE commandListResetDetour(
     ID3D12GraphicsCommandList* self,
     ID3D12CommandAllocator* allocator,
     ID3D12PipelineState* initialState) {
     const auto original = gOriginalCommandListReset;
-    if (!original) return;
+    if (!original) return E_FAIL;
     const HRESULT result = original(self, allocator, initialState);
     if (SUCCEEDED(result)) invalidateCommandState(self);
+    return result;
 }
 
 void STDMETHODCALLTYPE commandListClearStateDetour(
@@ -1027,7 +1031,7 @@ void refreshHudText() {
     std::wostringstream text;
     text.setf(std::ios::fixed);
     text.precision(1);
-    text << L"Sodium+ 2.1.7   " << gFramesPerSecond.load(std::memory_order_relaxed)
+    text << L"Sodium+ 2.1.8   " << gFramesPerSecond.load(std::memory_order_relaxed)
          << L" FPS   " << gFrameTimeMs.load(std::memory_order_relaxed) << L" ms";
     if (gHudShowStateStats.load(std::memory_order_relaxed)) {
         const auto pso = gSkippedPipelineStateCalls.load(std::memory_order_relaxed);
@@ -1224,7 +1228,7 @@ void installModuleHooks() {
 }
 
 DWORD WINAPI initializeThreadProc(void*) {
-    logLine(L"Sodium+ 2.1.7 LeviLamina Windows x64 client loaded.");
+    logLine(L"Sodium+ 2.1.8 LeviLamina Windows x64 client loaded.");
     writeDefaultConfig();
     scanWindowsPerformanceProfile();
 
