@@ -1239,7 +1239,7 @@ DWORD WINAPI initializeThreadProc(void*) {
     reloadConfig();
     installModuleHooks();
     if (!SodiumPlusRenderOptimizationsStart()) {
-        logLine(L"Native player-camera/entity render hooks were unavailable; entity culling remains inactive.");
+        logLine(L"Entity frustum culling is disabled or unavailable; actor-render hooks are not active.");
     } else {
         logLine(L"Entity frustum culling is hooked on LevelRendererPlayer::render and both actor render overloads.");
     }
