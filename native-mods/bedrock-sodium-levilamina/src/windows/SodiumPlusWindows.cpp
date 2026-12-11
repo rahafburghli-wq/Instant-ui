@@ -1,5 +1,4 @@
 #include "SodiumPlusCore.h"
-#include "RenderOptimizations.h"
 
 #include <windows.h>
 #include <d3d12.h>
@@ -17,7 +16,6 @@
 #include <fstream>
 #include <iterator>
 #include <mutex>
-#include <memory>
 #include <shared_mutex>
 #include <sstream>
 #include <string>
@@ -44,7 +42,6 @@ std::atomic<bool> gManualHudUiOverride{false};
 std::atomic<bool> gManualVsyncOverride{false};
 std::atomic<bool> gHudEnabled{false};
 std::atomic<bool> gHudShowStateStats{false};
-std::atomic<bool> gTrackStateStats{false};
 std::atomic<int> gHudRefreshMs{500};
 std::atomic<bool> gArkeDetected{false};
 std::atomic<std::uint64_t> gTotalPhysicalMemory{0};
@@ -58,7 +55,7 @@ std::mutex gLifecycleMutex;
 std::vector<void*> gInstalledHookTargets;
 HANDLE gWorkerThread = nullptr;
 HANDLE gOverlayThread = nullptr;
-std::shared_mutex gCommandStateMapMutex;
+std::shared_mutex gCommandStateMutex;
 
 constexpr UINT kMaxStateViewports = D3D12_VIEWPORT_AND_SCISSORRECT_OBJECT_COUNT_PER_PIPELINE;
 constexpr UINT kMaxDescriptorHeaps = D3D12_DESCRIPTOR_HEAP_TYPE_NUM_TYPES;
@@ -84,17 +81,7 @@ struct CommandState {
     bool stencilReferenceKnown{};
     bool descriptorHeapsKnown{};
 };
-
-struct CommandStateEntry {
-    // D3D12 command lists are normally recorded by one thread. Keep that common
-    // path lock-free; fall back to this per-list lock if a list migrates threads.
-    std::shared_mutex stateMutex;
-    std::atomic<DWORD> ownerThreadId{0};
-    std::atomic<bool> sharedThreadAccess{false};
-    CommandState state;
-};
-std::unordered_map<ID3D12GraphicsCommandList*, std::shared_ptr<CommandStateEntry>> gCommandStates;
-std::atomic<std::uint64_t> gCommandStateGeneration{1};
+std::unordered_map<ID3D12GraphicsCommandList*, CommandState> gCommandStates;
 
 using D3D12CreateDeviceFn = HRESULT (WINAPI*)(IUnknown*, D3D_FEATURE_LEVEL, REFIID, void**);
 using CreateDXGIFactoryFn = HRESULT (WINAPI*)(REFIID, void**);
@@ -182,7 +169,7 @@ std::atomic<std::uint64_t> gSkippedDescriptorHeapCalls{0};
 
 HWND gOverlayWindow = nullptr;
 std::mutex gHudTextMutex;
-std::wstring gHudText = L"Sodium+ 2.1.8 | Waiting for frames";
+std::wstring gHudText = L"Sodium+ 2.1.9 | Waiting for frames";
 
 std::int64_t nowNs() {
     return std::chrono::duration_cast<std::chrono::nanoseconds>(
@@ -282,16 +269,13 @@ void writeDefaultConfig() {
          << L"optimize_hud_ui_state_calls=1\n"
          << L"vsync_manual_override=0\n"
          << L"disable_vsync=0\n"
-         << L"entity_frustum_culling=1\n"
          << L"hud_enabled=0\n"
          << L"hud_show_state_stats=0\n"
          << L"hud_refresh_ms=500\n";
 }
 
 void clearCommandStateCache() {
-    // Invalidate each thread's pointer cache before releasing map ownership.
-    gCommandStateGeneration.fetch_add(1, std::memory_order_acq_rel);
-    std::unique_lock stateLock(gCommandStateMapMutex);
+    std::unique_lock stateLock(gCommandStateMutex);
     gCommandStates.clear();
 }
 
@@ -310,7 +294,6 @@ void reloadConfig() {
     bool disableVsync = gDisableVsync.load(std::memory_order_relaxed);
     bool hudEnabled = gHudEnabled.load(std::memory_order_relaxed);
     bool hudShowStateStats = gHudShowStateStats.load(std::memory_order_relaxed);
-    bool entityFrustumCulling = true;
     int refresh = gHudRefreshMs.load(std::memory_order_relaxed);
 
     bool sawHudUiSetting = false;
@@ -386,9 +369,7 @@ void reloadConfig() {
     gSkipRootSignature.store(effectiveSkipRoot, std::memory_order_relaxed);
     gHudEnabled.store(hudEnabled, std::memory_order_relaxed);
     gHudShowStateStats.store(hudShowStateStats, std::memory_order_relaxed);
-    gTrackStateStats.store(hudEnabled && hudShowStateStats, std::memory_order_relaxed);
     gHudRefreshMs.store(std::clamp(refresh, 250, 2000), std::memory_order_relaxed);
-    SodiumPlusRenderOptimizationsSetSettings(entityFrustumCulling);
 }
 
 bool createHook(void* target, void* detour, void** original, const wchar_t* label) {
@@ -412,105 +393,41 @@ bool createHook(void* target, void* detour, void** original, const wchar_t* labe
     return true;
 }
 
-std::shared_ptr<CommandStateEntry> getCommandStateEntry(ID3D12GraphicsCommandList* list) {
-    if (!list) return {};
-
-    // Keep only the most recently used command list in TLS. Command-list
-    // recording usually emits many state calls to one list in a row; this avoids
-    // a hash lookup and prevents a per-thread map from growing with transient lists.
-    thread_local std::uint64_t cacheGeneration = 0;
-    thread_local ID3D12GraphicsCommandList* cachedList = nullptr;
-    thread_local std::weak_ptr<CommandStateEntry> cachedEntry;
-
-    const std::uint64_t generation =
-        gCommandStateGeneration.load(std::memory_order_acquire);
-    if (cacheGeneration != generation) {
-        cachedList = nullptr;
-        cachedEntry.reset();
-        cacheGeneration = generation;
-    }
-
-    std::shared_ptr<CommandStateEntry> entry;
-    if (cachedList == list) entry = cachedEntry.lock();
-    if (!entry) {
-        {
-            std::shared_lock mapLock(gCommandStateMapMutex);
-            const auto found = gCommandStates.find(list);
-            if (found != gCommandStates.end()) entry = found->second;
-        }
-        if (!entry) {
-            std::unique_lock mapLock(gCommandStateMapMutex);
-            auto& stored = gCommandStates[list];
-            if (!stored) stored = std::make_shared<CommandStateEntry>();
-            entry = stored;
-        }
-        cachedList = list;
-        cachedEntry = entry;
-    }
-
-    const DWORD currentThread = GetCurrentThreadId();
-    DWORD ownerThread = entry->ownerThreadId.load(std::memory_order_relaxed);
-    if (ownerThread == 0) {
-        entry->ownerThreadId.compare_exchange_strong(
-            ownerThread, currentThread, std::memory_order_relaxed);
-        ownerThread = entry->ownerThreadId.load(std::memory_order_relaxed);
-    }
-    if (ownerThread != currentThread) {
-        // Once a command list crosses threads, use the safe per-list lock path.
-        entry->sharedThreadAccess.store(true, std::memory_order_release);
-    }
-    return entry;
-}
-
-bool commandStateIsThreadLocal(const CommandStateEntry& entry) {
-    return !entry.sharedThreadAccess.load(std::memory_order_acquire) &&
-        entry.ownerThreadId.load(std::memory_order_relaxed) == GetCurrentThreadId();
-}
-
 template <typename Predicate>
 bool commandStateMatches(ID3D12GraphicsCommandList* list, Predicate&& predicate) {
-    auto entry = getCommandStateEntry(list);
-    if (!entry) return false;
-    if (commandStateIsThreadLocal(*entry)) return predicate(entry->state);
-    std::shared_lock stateLock(entry->stateMutex);
-    return predicate(entry->state);
+    std::shared_lock lock(gCommandStateMutex);
+    const auto it = gCommandStates.find(list);
+    return it != gCommandStates.end() && predicate(it->second);
 }
 
 template <typename Mutator>
 void updateCommandState(ID3D12GraphicsCommandList* list, Mutator&& mutator) {
-    auto entry = getCommandStateEntry(list);
-    if (!entry) return;
-    if (commandStateIsThreadLocal(*entry)) {
-        mutator(entry->state);
-        return;
-    }
-    std::unique_lock stateLock(entry->stateMutex);
-    mutator(entry->state);
+    std::unique_lock lock(gCommandStateMutex);
+    mutator(gCommandStates[list]);
 }
 
 void invalidateCommandState(ID3D12GraphicsCommandList* list) {
-    updateCommandState(list, [](CommandState& state) {
-        state = CommandState{};
-    });
+    std::unique_lock lock(gCommandStateMutex);
+    auto& state = gCommandStates[list];
+    state = CommandState{};
 }
 
 void resetCommandState(ID3D12GraphicsCommandList* list, ID3D12PipelineState* pipeline) {
-    updateCommandState(list, [pipeline](CommandState& state) {
-        state = CommandState{};
-        state.pipelineState = pipeline;
-        state.pipelineKnown = true;
-    });
+    std::unique_lock lock(gCommandStateMutex);
+    auto& state = gCommandStates[list];
+    state = CommandState{};
+    state.pipelineState = pipeline;
+    state.pipelineKnown = true;
 }
 
-HRESULT STDMETHODCALLTYPE commandListResetDetour(
+void STDMETHODCALLTYPE commandListResetDetour(
     ID3D12GraphicsCommandList* self,
     ID3D12CommandAllocator* allocator,
     ID3D12PipelineState* initialState) {
     const auto original = gOriginalCommandListReset;
-    if (!original) return E_FAIL;
+    if (!original) return;
     const HRESULT result = original(self, allocator, initialState);
     if (SUCCEEDED(result)) invalidateCommandState(self);
-    return result;
 }
 
 void STDMETHODCALLTYPE commandListClearStateDetour(
@@ -540,7 +457,7 @@ void STDMETHODCALLTYPE setPipelineStateDetour(
     if (commandStateMatches(self, [pipelineState](const CommandState& state) {
             return state.pipelineKnown && state.pipelineState == pipelineState;
         })) {
-        if (gTrackStateStats.load(std::memory_order_relaxed)) gSkippedPipelineStateCalls.fetch_add(1, std::memory_order_relaxed);
+        gSkippedPipelineStateCalls.fetch_add(1, std::memory_order_relaxed);
         return;
     }
     original(self, pipelineState);
@@ -562,7 +479,7 @@ void STDMETHODCALLTYPE setGraphicsRootSignatureDetour(
     if (commandStateMatches(self, [rootSignature](const CommandState& state) {
             return state.rootSignatureKnown && state.graphicsRootSignature == rootSignature;
         })) {
-        if (gTrackStateStats.load(std::memory_order_relaxed)) gSkippedRootSignatureCalls.fetch_add(1, std::memory_order_relaxed);
+        gSkippedRootSignatureCalls.fetch_add(1, std::memory_order_relaxed);
         return;
     }
     original(self, rootSignature);
@@ -583,7 +500,7 @@ void STDMETHODCALLTYPE setPrimitiveTopologyDetour(
     if (commandStateMatches(self, [topology](const CommandState& state) {
             return state.primitiveTopologyKnown && state.primitiveTopology == topology;
         })) {
-        if (gTrackStateStats.load(std::memory_order_relaxed)) gSkippedTopologyCalls.fetch_add(1, std::memory_order_relaxed);
+        gSkippedTopologyCalls.fetch_add(1, std::memory_order_relaxed);
         return;
     }
     original(self, topology);
@@ -610,7 +527,7 @@ void STDMETHODCALLTYPE setViewportsDetour(
                 (count == 0 || std::memcmp(state.viewports.data(), viewports,
                     count * sizeof(D3D12_VIEWPORT)) == 0);
         })) {
-        if (gTrackStateStats.load(std::memory_order_relaxed)) gSkippedViewportCalls.fetch_add(1, std::memory_order_relaxed);
+        gSkippedViewportCalls.fetch_add(1, std::memory_order_relaxed);
         return;
     }
     original(self, count, viewports);
@@ -638,7 +555,7 @@ void STDMETHODCALLTYPE setScissorRectsDetour(
                 (count == 0 || std::memcmp(state.scissorRects.data(), rects,
                     count * sizeof(D3D12_RECT)) == 0);
         })) {
-        if (gTrackStateStats.load(std::memory_order_relaxed)) gSkippedScissorCalls.fetch_add(1, std::memory_order_relaxed);
+        gSkippedScissorCalls.fetch_add(1, std::memory_order_relaxed);
         return;
     }
     original(self, count, rects);
@@ -665,7 +582,7 @@ void STDMETHODCALLTYPE setBlendFactorDetour(
                 std::memcmp(state.blendFactor.data(), requested.data(),
                     sizeof(FLOAT) * requested.size()) == 0;
         })) {
-        if (gTrackStateStats.load(std::memory_order_relaxed)) gSkippedBlendFactorCalls.fetch_add(1, std::memory_order_relaxed);
+        gSkippedBlendFactorCalls.fetch_add(1, std::memory_order_relaxed);
         return;
     }
     original(self, factor);
@@ -686,7 +603,7 @@ void STDMETHODCALLTYPE setStencilReferenceDetour(
     if (commandStateMatches(self, [reference](const CommandState& state) {
             return state.stencilReferenceKnown && state.stencilReference == reference;
         })) {
-        if (gTrackStateStats.load(std::memory_order_relaxed)) gSkippedStencilCalls.fetch_add(1, std::memory_order_relaxed);
+        gSkippedStencilCalls.fetch_add(1, std::memory_order_relaxed);
         return;
     }
     original(self, reference);
@@ -713,7 +630,7 @@ void STDMETHODCALLTYPE setDescriptorHeapsDetour(
                 (count == 0 || std::equal(state.descriptorHeaps.begin(),
                     state.descriptorHeaps.begin() + count, heaps));
         })) {
-        if (gTrackStateStats.load(std::memory_order_relaxed)) gSkippedDescriptorHeapCalls.fetch_add(1, std::memory_order_relaxed);
+        gSkippedDescriptorHeapCalls.fetch_add(1, std::memory_order_relaxed);
         return;
     }
     original(self, count, heaps);
@@ -982,10 +899,7 @@ HRESULT STDMETHODCALLTYPE swapChainPresentDetour(
     void* primary = gPrimarySwapChain.load(std::memory_order_relaxed);
     const UINT interval = gDisableVsync.load(std::memory_order_relaxed) ? 0U : syncInterval;
     const HRESULT result = gOriginalPresent(self, interval, flags);
-    if (SUCCEEDED(result) && (!primary || primary == self) &&
-        gHudEnabled.load(std::memory_order_relaxed)) {
-        recordFrame();
-    }
+    if (SUCCEEDED(result) && (!primary || primary == self)) recordFrame();
     return result;
 }
 
@@ -996,8 +910,7 @@ HRESULT STDMETHODCALLTYPE swapChainPresent1Detour(
     void* primary = gPrimarySwapChain.load(std::memory_order_relaxed);
     const UINT interval = gDisableVsync.load(std::memory_order_relaxed) ? 0U : syncInterval;
     const HRESULT result = gOriginalPresent1(self, interval, flags, parameters);
-    if (SUCCEEDED(result) && (!primary || primary == self) &&
-        gHudEnabled.load(std::memory_order_relaxed)) recordFrame();
+    if (SUCCEEDED(result) && (!primary || primary == self)) recordFrame();
     return result;
 }
 
@@ -1031,7 +944,7 @@ void refreshHudText() {
     std::wostringstream text;
     text.setf(std::ios::fixed);
     text.precision(1);
-    text << L"Sodium+ 2.1.8   " << gFramesPerSecond.load(std::memory_order_relaxed)
+    text << L"Sodium+ 2.1.9   " << gFramesPerSecond.load(std::memory_order_relaxed)
          << L" FPS   " << gFrameTimeMs.load(std::memory_order_relaxed) << L" ms";
     if (gHudShowStateStats.load(std::memory_order_relaxed)) {
         const auto pso = gSkippedPipelineStateCalls.load(std::memory_order_relaxed);
@@ -1128,10 +1041,6 @@ DWORD WINAPI overlayThreadProc(void*) {
                                LWA_COLORKEY | LWA_ALPHA);
 
     auto lastRefresh = std::chrono::steady_clock::now();
-    auto lastWindowSearch = std::chrono::steady_clock::time_point{};
-    HWND gameWindow = nullptr;
-    RECT previousGameRect{};
-    bool previousGameRectValid = false;
     MSG message{};
     while (gRunning.load(std::memory_order_relaxed)) {
         while (PeekMessageW(&message, nullptr, 0, 0, PM_REMOVE)) {
@@ -1143,39 +1052,22 @@ DWORD WINAPI overlayThreadProc(void*) {
             DispatchMessageW(&message);
         }
 
-        const auto now = std::chrono::steady_clock::now();
         const bool enabled = gHudEnabled.load(std::memory_order_relaxed);
-        if (enabled &&
-            (lastWindowSearch.time_since_epoch().count() == 0 ||
-             now - lastWindowSearch >= 1s ||
-             (gameWindow && !IsWindow(gameWindow)))) {
-            gameWindow = nullptr;
-            EnumWindows(findGameWindowCallback, reinterpret_cast<LPARAM>(&gameWindow));
-            lastWindowSearch = now;
-            previousGameRectValid = false;
-        }
+        HWND gameWindow = nullptr;
+        if (enabled) EnumWindows(findGameWindowCallback, reinterpret_cast<LPARAM>(&gameWindow));
 
         if (enabled && gameWindow) {
             RECT rect{};
             if (GetWindowRect(gameWindow, &rect)) {
-                const bool movedOrResized = !previousGameRectValid ||
-                    rect.left != previousGameRect.left ||
-                    rect.top != previousGameRect.top ||
-                    rect.right != previousGameRect.right ||
-                    rect.bottom != previousGameRect.bottom;
-                if (movedOrResized || !IsWindowVisible(gOverlayWindow)) {
-                    SetWindowPos(gOverlayWindow, HWND_TOPMOST,
-                        rect.left + 14, rect.top + 38, 640, 48,
-                        SWP_NOACTIVATE | SWP_SHOWWINDOW);
-                    previousGameRect = rect;
-                    previousGameRectValid = true;
-                }
+                SetWindowPos(gOverlayWindow, HWND_TOPMOST,
+                    rect.left + 14, rect.top + 38, 640, 48,
+                    SWP_NOACTIVATE | SWP_SHOWWINDOW);
             }
-        } else if (IsWindowVisible(gOverlayWindow)) {
+        } else {
             ShowWindow(gOverlayWindow, SW_HIDE);
-            previousGameRectValid = false;
         }
 
+        const auto now = std::chrono::steady_clock::now();
         const int refresh = gHudRefreshMs.load(std::memory_order_relaxed);
         if (enabled && now - lastRefresh >= std::chrono::milliseconds(refresh)) {
             refreshHudText();
@@ -1183,8 +1075,9 @@ DWORD WINAPI overlayThreadProc(void*) {
             lastRefresh = now;
         }
 
-        MsgWaitForMultipleObjects(0, nullptr, FALSE, enabled ? 40U : 250U, QS_ALLINPUT);
+        MsgWaitForMultipleObjects(0, nullptr, FALSE, 40, QS_ALLINPUT);
     }
+
     if (gOverlayWindow) {
         DestroyWindow(gOverlayWindow);
         gOverlayWindow = nullptr;
@@ -1228,7 +1121,7 @@ void installModuleHooks() {
 }
 
 DWORD WINAPI initializeThreadProc(void*) {
-    logLine(L"Sodium+ 2.1.8 LeviLamina Windows x64 client loaded.");
+    logLine(L"Sodium+ 2.1.9 LeviLamina Windows x64 client loaded.");
     writeDefaultConfig();
     scanWindowsPerformanceProfile();
 
@@ -1238,9 +1131,6 @@ DWORD WINAPI initializeThreadProc(void*) {
 
     reloadConfig();
     installModuleHooks();
-    if (!SodiumPlusRenderOptimizationsStart()) {
-        logLine(L"Native entity frustum-culling hooks were unavailable; entity culling remains inactive.");
-    }
 
     gOverlayThread = CreateThread(nullptr, 0, overlayThreadProc, nullptr, 0, nullptr);
     if (!gOverlayThread) logLine(L"HUD overlay thread could not be started.");
@@ -1276,8 +1166,6 @@ bool SodiumPlusStart(
     if (!moduleHandle) return false;
 
     gModule = static_cast<HMODULE>(moduleHandle);
-    // Clear stale per-thread command-list pointers after a stop/restart cycle.
-    gCommandStateGeneration.fetch_add(1, std::memory_order_acq_rel);
     gModDirectory = modDirectory;
     gConfigDirectory = configDirectory.empty() ? (modDirectory / L"config") : configDirectory;
     gConfigPath = gConfigDirectory / L"config.ini";
@@ -1321,7 +1209,6 @@ bool SodiumPlusStop() {
         }
         gInstalledHookTargets.clear();
     }
-    SodiumPlusRenderOptimizationsStop();
     clearCommandStateCache();
     gPrimarySwapChain.store(nullptr, std::memory_order_relaxed);
     gOriginalD3D12CreateDevice = nullptr;

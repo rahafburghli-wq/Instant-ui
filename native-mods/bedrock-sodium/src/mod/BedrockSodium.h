@@ -21,7 +21,6 @@ public:
     bool unload();
 
     void onPresent();
-    ll::mod::NativeMod& getSelf() const { return mSelf; }
 
 private:
     bool installHooks();
@@ -33,7 +32,6 @@ private:
     void *mEglLibrary{};
     void *mGlesLibrary{};
     void *mGlesFallbackLibrary{};
-    void *mMinecraftLibrary{};
 
     pl::memory::HookHandle mSwapBuffersHook;
     pl::memory::HookHandle mSwapIntervalHook;
@@ -51,9 +49,6 @@ private:
     pl::memory::HookHandle mDeleteVertexArraysHook;
     pl::memory::HookHandle mBindFramebufferHook;
     pl::memory::HookHandle mDeleteFramebuffersHook;
-    pl::memory::HookHandle mCameraRenderHook;
-    pl::memory::HookHandle mEntityRenderBasicHook;
-    pl::memory::HookHandle mEntityRenderCameraHook;
 
     std::atomic<bool> mModuleRegistered{false};
 };

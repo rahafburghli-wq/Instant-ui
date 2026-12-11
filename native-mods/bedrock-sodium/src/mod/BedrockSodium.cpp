@@ -40,13 +40,6 @@ using GlDeleteVertexArraysFn = void (*)(GLsizei, const GLuint *);
 using GlBindFramebufferFn = void (*)(GLenum, GLuint);
 using GlDeleteFramebuffersFn = void (*)(GLsizei, const GLuint *);
 
-using CameraRenderFn = void (*)(void*, void*, const void*, void*);
-using ActorRenderBasicFn = void (*)(void*, void*, void*, bool);
-using ActorRenderCameraFn = void (*)(void*, void*, void*, const void*, const void*, const void*, bool);
-using ActorGetAabbFn = const void* (*)(const void*);
-using CameraIsAabbVisibleFn = bool (*)(const void*, const void*, bool);
-using CameraGetTypeFn = std::uint8_t (*)(const void*);
-
 constexpr std::string_view ModuleId = "bedrock_sodium.main";
 
 std::atomic<BedrockSodiumMod *> gMod{nullptr};
@@ -77,13 +70,6 @@ std::atomic<bool> gManualFramebufferCacheOverride{false};
 std::mutex gDeviceProfileMutex;
 optimizer::DeviceProfile gDeviceProfile;
 std::atomic<std::uint64_t> gContextEpoch{1};
-// Resource generations keep object deletion from flushing unrelated GL-state caches.
-std::atomic<std::uint64_t> gProgramResourceEpoch{1};
-std::atomic<std::uint64_t> gTextureResourceEpoch{1};
-std::atomic<std::uint64_t> gBufferResourceEpoch{1};
-std::atomic<std::uint64_t> gVertexArrayResourceEpoch{1};
-std::atomic<std::uint64_t> gFramebufferResourceEpoch{1};
-std::atomic<bool> gTrackGlStats{false};
 std::atomic<std::uint64_t> gSkippedProgramBinds{0};
 std::atomic<std::uint64_t> gSkippedTextureCalls{0};
 std::atomic<std::uint64_t> gSkippedBufferCalls{0};
@@ -91,45 +77,6 @@ std::atomic<std::uint64_t> gSkippedVertexArrayCalls{0};
 std::atomic<std::uint64_t> gSkippedFramebufferCalls{0};
 std::atomic<float> gFps{0.0f};
 std::atomic<float> gFrameMilliseconds{0.0f};
-
-constexpr std::uint32_t kProgramBindCacheMask = 1u << 0;
-constexpr std::uint32_t kTextureBindCacheMask = 1u << 1;
-constexpr std::uint32_t kBufferBindCacheMask = 1u << 2;
-constexpr std::uint32_t kVertexArrayBindCacheMask = 1u << 3;
-constexpr std::uint32_t kFramebufferBindCacheMask = 1u << 4;
-std::atomic<std::uint32_t> gActiveGlCacheMask{0};
-
-// Publish the ready + enabled cache set once when settings change. GL hooks then
-// need one atomic read on their hot path instead of three separate flag reads.
-void refreshActiveGlCacheMask() noexcept {
-    std::uint32_t mask = 0;
-    if (gModuleEnabled.load(std::memory_order_relaxed)) {
-        if (gProgramBindCache.load(std::memory_order_relaxed) &&
-            gProgramBindCacheReady.load(std::memory_order_acquire))
-            mask |= kProgramBindCacheMask;
-        if (gTextureBindCache.load(std::memory_order_relaxed) &&
-            gTextureBindCacheReady.load(std::memory_order_acquire))
-            mask |= kTextureBindCacheMask;
-        if (gBufferBindCache.load(std::memory_order_relaxed) &&
-            gBufferBindCacheReady.load(std::memory_order_acquire))
-            mask |= kBufferBindCacheMask;
-        if (gVertexArrayBindCache.load(std::memory_order_relaxed) &&
-            gVertexArrayBindCacheReady.load(std::memory_order_acquire))
-            mask |= kVertexArrayBindCacheMask;
-        if (gFramebufferBindCache.load(std::memory_order_relaxed) &&
-            gFramebufferBindCacheReady.load(std::memory_order_acquire))
-            mask |= kFramebufferBindCacheMask;
-    }
-    gActiveGlCacheMask.store(mask, std::memory_order_release);
-}
-
-bool glCacheEnabled(std::uint32_t bit) noexcept {
-    return (gActiveGlCacheMask.load(std::memory_order_relaxed) & bit) != 0;
-}
-
-std::atomic<bool> gEntityFrustumCullingEnabled{true};
-std::atomic<bool> gEntityCullingReady{false};
-thread_local void* tActivePlayerCamera{};
 
 void *gOriginalSwapBuffers{};
 void *gOriginalSwapInterval{};
@@ -148,18 +95,10 @@ void *gOriginalDeleteVertexArrays{};
 void *gOriginalBindFramebuffer{};
 void *gOriginalDeleteFramebuffers{};
 
-void *gOriginalCameraRender{};
-void *gOriginalActorRenderBasic{};
-void *gOriginalActorRenderCamera{};
-void *gOriginalActorGetAabb{};
-void *gOriginalCameraIsAabbVisible{};
-void *gOriginalCameraGetType{};
-
 struct ProgramCache {
     EGLContext context{EGL_NO_CONTEXT};
     GLuint program{};
-    std::uint64_t contextEpoch{};
-    std::uint64_t resourceEpoch{};
+    std::uint64_t epoch{};
     bool valid{};
 };
 
@@ -169,8 +108,7 @@ constexpr std::size_t kTextureUnitCacheSize = 64;
 constexpr std::size_t kTextureTargetCacheCount = 4;
 struct TextureCache {
     EGLContext context{EGL_NO_CONTEXT};
-    std::uint64_t contextEpoch{};
-    std::uint64_t resourceEpoch{};
+    std::uint64_t epoch{};
     std::array<std::array<GLuint, kTextureTargetCacheCount>, kTextureUnitCacheSize> bindings{};
     std::array<std::array<bool, kTextureTargetCacheCount>, kTextureUnitCacheSize> valid{};
     unsigned int activeUnit{};
@@ -183,16 +121,14 @@ thread_local TextureCache tTextureCache;
 struct SimpleBindingCache {
     EGLContext context{EGL_NO_CONTEXT};
     GLuint value{};
-    std::uint64_t contextEpoch{};
-    std::uint64_t resourceEpoch{};
+    std::uint64_t epoch{};
     bool valid{};
 };
 struct FramebufferCache {
     EGLContext context{EGL_NO_CONTEXT};
     GLuint draw{};
     GLuint read{};
-    std::uint64_t contextEpoch{};
-    std::uint64_t resourceEpoch{};
+    std::uint64_t epoch{};
     bool valid{};
 };
 thread_local SimpleBindingCache tArrayBufferCache;
@@ -230,122 +166,6 @@ void *findSymbol(void *primary, void *fallback, const char *name) {
     return symbol;
 }
 
-
-void* findGameSymbol(void* gameLibrary, const char* name) {
-    void* symbol = dlsym(RTLD_DEFAULT, name);
-    if (!symbol && gameLibrary) symbol = dlsym(gameLibrary, name);
-    return symbol;
-}
-
-bool shouldCullEntity(void* actor) {
-    if (!gModuleEnabled.load(std::memory_order_relaxed) ||
-        !gEntityFrustumCullingEnabled.load(std::memory_order_relaxed) ||
-        !gEntityCullingReady.load(std::memory_order_acquire) ||
-        !tActivePlayerCamera || !actor) return false;
-
-    const auto getAabb = functionFrom<ActorGetAabbFn>(gOriginalActorGetAabb);
-    const auto isVisible = functionFrom<CameraIsAabbVisibleFn>(gOriginalCameraIsAabbVisible);
-    if (!getAabb || !isVisible) return false;
-
-    const void* bounds = getAabb(actor);
-    if (!bounds) return false;
-    // Let Bedrock perform its own AABB/frustum test. Never modify actor state.
-    return !isVisible(tActivePlayerCamera, bounds, true);
-}
-
-struct PlayerCameraScope {
-    void* previous{};
-    explicit PlayerCameraScope(void* camera) noexcept : previous(tActivePlayerCamera) {
-        tActivePlayerCamera = camera;
-    }
-    ~PlayerCameraScope() { tActivePlayerCamera = previous; }
-};
-
-void cameraRenderDetour(void* self, void* context, const void* renderObject, void* clientInstance) {
-    const auto original = functionFrom<CameraRenderFn>(gOriginalCameraRender);
-    if (!original) return;
-    const auto getType = functionFrom<CameraGetTypeFn>(gOriginalCameraGetType);
-    // LevelRendererCameraType::Player == 2; leave shadow and map cameras untouched.
-    const bool isPlayerCamera = getType && getType(self) == 2;
-    if (!isPlayerCamera || !gEntityCullingReady.load(std::memory_order_relaxed)) {
-        original(self, context, renderObject, clientInstance);
-        return;
-    }
-    PlayerCameraScope scope{self};
-    original(self, context, renderObject, clientInstance);
-}
-
-void actorRenderBasicDetour(void* self, void* context, void* actor, bool ignoreLighting) {
-    const auto original = functionFrom<ActorRenderBasicFn>(gOriginalActorRenderBasic);
-    if (!original) return;
-    if (shouldCullEntity(actor)) return;
-    original(self, context, actor, ignoreLighting);
-}
-
-void actorRenderCameraDetour(void* self, void* context, void* actor,
-                             const void* cameraTarget, const void* position,
-                             const void* rotation, bool ignoreLighting) {
-    const auto original = functionFrom<ActorRenderCameraFn>(gOriginalActorRenderCamera);
-    if (!original) return;
-    if (shouldCullEntity(actor)) return;
-    original(self, context, actor, cameraTarget, position, rotation, ignoreLighting);
-}
-
-void installBedrockRenderOptimizations(BedrockSodiumMod& mod,
-                                       void* gameLibrary,
-                                       pl::memory::HookHandle& cameraHook,
-                                       pl::memory::HookHandle& basicActorHook,
-                                       pl::memory::HookHandle& cameraActorHook) {
-    const auto cameraRender = findGameSymbol(
-        gameLibrary,
-        "_ZN19LevelRendererCamera6renderER22BaseActorRenderContextRK16ViewRenderObjectR15IClientInstance");
-    const auto cameraType = findGameSymbol(
-        gameLibrary, "_ZNK19LevelRendererCamera13getCameraTypeEv");
-    const auto actorRenderBasic = findGameSymbol(
-        gameLibrary, "_ZN21ActorRenderDispatcher6renderER22BaseActorRenderContextR5Actorb");
-    const auto actorRenderCamera = findGameSymbol(
-        gameLibrary, "_ZN21ActorRenderDispatcher6renderER22BaseActorRenderContextR5ActorRK4Vec3S6_RK4Vec2b");
-    const auto actorGetAabb = findGameSymbol(gameLibrary, "_ZNK5Actor7getAABBEv");
-    const auto cameraIsAabbVisible = findGameSymbol(
-        gameLibrary, "_ZNK19LevelRendererCamera13isAABBVisibleERK4AABBb");
-
-    const bool entitySymbolsReady = cameraRender && cameraType && actorRenderBasic &&
-        actorRenderCamera && actorGetAabb && cameraIsAabbVisible;
-    if (entitySymbolsReady) {
-        gOriginalCameraGetType = const_cast<void*>(cameraType);
-        gOriginalActorGetAabb = const_cast<void*>(actorGetAabb);
-        gOriginalCameraIsAabbVisible = const_cast<void*>(cameraIsAabbVisible);
-        cameraHook = pl::memory::HookHandle(
-            const_cast<void*>(cameraRender), reinterpret_cast<void*>(&cameraRenderDetour),
-            &gOriginalCameraRender);
-        basicActorHook = pl::memory::HookHandle(
-            const_cast<void*>(actorRenderBasic), reinterpret_cast<void*>(&actorRenderBasicDetour),
-            &gOriginalActorRenderBasic);
-        cameraActorHook = pl::memory::HookHandle(
-            const_cast<void*>(actorRenderCamera), reinterpret_cast<void*>(&actorRenderCameraDetour),
-            &gOriginalActorRenderCamera);
-        const bool ready = cameraHook.installed() && basicActorHook.installed() &&
-            cameraActorHook.installed();
-        gEntityCullingReady.store(ready, std::memory_order_release);
-        if (!ready) {
-            cameraActorHook.reset();
-            basicActorHook.reset();
-            cameraHook.reset();
-            mod.getSelf().getLogger().warn(
-                "Entity frustum culling symbols were found but one or more hooks failed; disabled safely.");
-        } else {
-            mod.getSelf().getLogger().info(
-                "Entity frustum culling is available (player camera only; shadow cameras excluded).");
-        }
-    } else {
-        gEntityCullingReady.store(false, std::memory_order_release);
-        mod.getSelf().getLogger().warn(
-            "Entity frustum culling unavailable: required Bedrock render symbols were not exported by this game build.");
-    }
-
-
-}
-
 EGLBoolean swapBuffersDetour(EGLDisplay display, EGLSurface surface) {
     const auto original = functionFrom<EglSwapBuffersFn>(gOriginalSwapBuffers);
     if (!original) return EGL_FALSE;
@@ -368,8 +188,7 @@ EGLBoolean swapBuffersDetour(EGLDisplay display, EGLSurface surface) {
     if (auto *mod = gMod.load(std::memory_order_acquire)) {
         mod->onPresent();
     }
-    const EGLBoolean result = original(display, surface);
-    return result;
+    return original(display, surface);
 }
 
 EGLBoolean swapIntervalDetour(EGLDisplay display, EGLint interval) {
@@ -430,13 +249,6 @@ EGLBoolean destroyContextDetour(EGLDisplay display, EGLContext context) {
     return result;
 }
 
-EGLContext trackedCurrentContext() {
-    if (tCurrentEglContext != EGL_NO_CONTEXT) return tCurrentEglContext;
-    const EGLContext current = eglGetCurrentContext();
-    if (current != EGL_NO_CONTEXT) tCurrentEglContext = current;
-    return current;
-}
-
 int textureTargetIndex(GLenum target) {
     switch (target) {
         case GL_TEXTURE_2D: return 0;
@@ -447,24 +259,23 @@ int textureTargetIndex(GLenum target) {
     }
 }
 bool textureCacheRequested() {
-    return glCacheEnabled(kTextureBindCacheMask);
+    return gModuleEnabled.load(std::memory_order_relaxed) &&
+           gTextureBindCache.load(std::memory_order_relaxed) &&
+           gTextureBindCacheReady.load(std::memory_order_acquire);
 }
 void resetTextureCacheForCurrentContext() {
-    const EGLContext context = trackedCurrentContext();
+    const EGLContext context = eglGetCurrentContext();
     if (context == EGL_NO_CONTEXT) {
         tTextureCache.contextValid = false;
         tTextureCache.activeUnitValid = false;
         return;
     }
-    const std::uint64_t contextEpoch = gContextEpoch.load(std::memory_order_acquire);
-    const std::uint64_t resourceEpoch = gTextureResourceEpoch.load(std::memory_order_acquire);
+    const std::uint64_t epoch = gContextEpoch.load(std::memory_order_acquire);
     if (tTextureCache.contextValid && tTextureCache.context == context &&
-        tTextureCache.contextEpoch == contextEpoch &&
-        tTextureCache.resourceEpoch == resourceEpoch) return;
+        tTextureCache.epoch == epoch) return;
     for (auto &unit : tTextureCache.valid) unit.fill(false);
     tTextureCache.context = context;
-    tTextureCache.contextEpoch = contextEpoch;
-    tTextureCache.resourceEpoch = resourceEpoch;
+    tTextureCache.epoch = epoch;
     tTextureCache.contextValid = true;
     tTextureCache.activeUnitValid = false;
     tTextureCache.maxUnits = 0;
@@ -498,10 +309,7 @@ void activeTextureDetour(GLenum texture) {
         tTextureCache.activeUnitValid = false; original(texture); return;
     }
     if (tTextureCache.activeUnitValid && tTextureCache.activeUnit == unit) {
-        if (gTrackGlStats.load(std::memory_order_relaxed)) {
-            gSkippedTextureCalls.fetch_add(1, std::memory_order_relaxed);
-        }
-        return;
+        gSkippedTextureCalls.fetch_add(1, std::memory_order_relaxed); return;
     }
     original(texture);
     tTextureCache.activeUnit = unit;
@@ -519,10 +327,7 @@ void bindTextureDetour(GLenum target, GLuint texture) {
     const auto unit = static_cast<std::size_t>(tTextureCache.activeUnit);
     const auto targetSlot = static_cast<std::size_t>(targetIndex);
     if (tTextureCache.valid[unit][targetSlot] && tTextureCache.bindings[unit][targetSlot] == texture) {
-        if (gTrackGlStats.load(std::memory_order_relaxed)) {
-            gSkippedTextureCalls.fetch_add(1, std::memory_order_relaxed);
-        }
-        return;
+        gSkippedTextureCalls.fetch_add(1, std::memory_order_relaxed); return;
     }
     original(target, texture);
     tTextureCache.bindings[unit][targetSlot] = texture;
@@ -531,45 +336,36 @@ void bindTextureDetour(GLenum target, GLuint texture) {
 void deleteTexturesDetour(GLsizei count, const GLuint *textures) {
     const auto original = functionFrom<GlDeleteTexturesFn>(gOriginalDeleteTextures);
     if (original) original(count, textures);
-    if (count > 0 && textures) {
-        // Texture deletion must not invalidate program/buffer/VAO/FBO state caches.
-        gTextureResourceEpoch.fetch_add(1, std::memory_order_acq_rel);
-        invalidateTextureCache();
-    }
+    gContextEpoch.fetch_add(1, std::memory_order_acq_rel);
+    invalidateTextureCache();
 }
 
-bool resetSimpleBindingCache(SimpleBindingCache &cache, GLenum bindingQuery,
-                              const std::atomic<std::uint64_t> &resourceEpochSource) {
-    const EGLContext context = trackedCurrentContext();
+bool resetSimpleBindingCache(SimpleBindingCache &cache, GLenum bindingQuery) {
+    const EGLContext context = eglGetCurrentContext();
     if (context == EGL_NO_CONTEXT) {
         cache.valid = false;
         return false;
     }
-    const std::uint64_t contextEpoch = gContextEpoch.load(std::memory_order_acquire);
-    const std::uint64_t resourceEpoch = resourceEpochSource.load(std::memory_order_acquire);
-    if (cache.valid && cache.context == context &&
-        cache.contextEpoch == contextEpoch && cache.resourceEpoch == resourceEpoch) return true;
+    const std::uint64_t epoch = gContextEpoch.load(std::memory_order_acquire);
+    if (cache.valid && cache.context == context && cache.epoch == epoch) return true;
     GLint binding = 0;
     glGetIntegerv(bindingQuery, &binding);
     cache.context = context;
     cache.value = static_cast<GLuint>(binding);
-    cache.contextEpoch = contextEpoch;
-    cache.resourceEpoch = resourceEpoch;
+    cache.epoch = epoch;
     cache.valid = true;
     return true;
 }
 
 bool resetFramebufferCache() {
-    const EGLContext context = trackedCurrentContext();
+    const EGLContext context = eglGetCurrentContext();
     if (context == EGL_NO_CONTEXT) {
         tFramebufferCache.valid = false;
         return false;
     }
-    const std::uint64_t contextEpoch = gContextEpoch.load(std::memory_order_acquire);
-    const std::uint64_t resourceEpoch = gFramebufferResourceEpoch.load(std::memory_order_acquire);
+    const std::uint64_t epoch = gContextEpoch.load(std::memory_order_acquire);
     if (tFramebufferCache.valid && tFramebufferCache.context == context &&
-        tFramebufferCache.contextEpoch == contextEpoch &&
-        tFramebufferCache.resourceEpoch == resourceEpoch) return true;
+        tFramebufferCache.epoch == epoch) return true;
     GLint draw = 0;
     GLint read = 0;
     glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &draw);
@@ -577,8 +373,7 @@ bool resetFramebufferCache() {
     tFramebufferCache.context = context;
     tFramebufferCache.draw = static_cast<GLuint>(draw);
     tFramebufferCache.read = static_cast<GLuint>(read);
-    tFramebufferCache.contextEpoch = contextEpoch;
-    tFramebufferCache.resourceEpoch = resourceEpoch;
+    tFramebufferCache.epoch = epoch;
     tFramebufferCache.valid = true;
     return true;
 }
@@ -593,7 +388,9 @@ void invalidateGlStateCaches() {
 }
 
 bool bufferCacheRequested() {
-    return glCacheEnabled(kBufferBindCacheMask);
+    return gModuleEnabled.load(std::memory_order_relaxed) &&
+           gBufferBindCache.load(std::memory_order_relaxed) &&
+           gBufferBindCacheReady.load(std::memory_order_acquire);
 }
 void bindBufferDetour(GLenum target, GLuint buffer) {
     const auto original = functionFrom<GlBindBufferFn>(gOriginalBindBuffer);
@@ -604,12 +401,12 @@ void bindBufferDetour(GLenum target, GLuint buffer) {
         original(target, buffer);
         return;
     }
-    if (!resetSimpleBindingCache(tArrayBufferCache, GL_ARRAY_BUFFER_BINDING, gBufferResourceEpoch)) {
+    if (!resetSimpleBindingCache(tArrayBufferCache, GL_ARRAY_BUFFER_BINDING)) {
         original(target, buffer);
         return;
     }
     if (tArrayBufferCache.value == buffer) {
-        if (gTrackGlStats.load(std::memory_order_relaxed)) gSkippedBufferCalls.fetch_add(1, std::memory_order_relaxed);
+        gSkippedBufferCalls.fetch_add(1, std::memory_order_relaxed);
         return;
     }
     original(target, buffer);
@@ -619,14 +416,13 @@ void bindBufferDetour(GLenum target, GLuint buffer) {
 void deleteBuffersDetour(GLsizei count, const GLuint *buffers) {
     const auto original = functionFrom<GlDeleteBuffersFn>(gOriginalDeleteBuffers);
     if (original) original(count, buffers);
-    if (count > 0 && buffers) {
-        gBufferResourceEpoch.fetch_add(1, std::memory_order_acq_rel);
-        tArrayBufferCache.valid = false;
-    }
+    invalidateGlStateCaches();
 }
 
 bool vertexArrayCacheRequested() {
-    return glCacheEnabled(kVertexArrayBindCacheMask);
+    return gModuleEnabled.load(std::memory_order_relaxed) &&
+           gVertexArrayBindCache.load(std::memory_order_relaxed) &&
+           gVertexArrayBindCacheReady.load(std::memory_order_acquire);
 }
 void bindVertexArrayDetour(GLuint array) {
     const auto original = functionFrom<GlBindVertexArrayFn>(gOriginalBindVertexArray);
@@ -636,12 +432,12 @@ void bindVertexArrayDetour(GLuint array) {
         original(array);
         return;
     }
-    if (!resetSimpleBindingCache(tVertexArrayCache, GL_VERTEX_ARRAY_BINDING, gVertexArrayResourceEpoch)) {
+    if (!resetSimpleBindingCache(tVertexArrayCache, GL_VERTEX_ARRAY_BINDING)) {
         original(array);
         return;
     }
     if (tVertexArrayCache.value == array) {
-        if (gTrackGlStats.load(std::memory_order_relaxed)) gSkippedVertexArrayCalls.fetch_add(1, std::memory_order_relaxed);
+        gSkippedVertexArrayCalls.fetch_add(1, std::memory_order_relaxed);
         return;
     }
     original(array);
@@ -651,14 +447,13 @@ void bindVertexArrayDetour(GLuint array) {
 void deleteVertexArraysDetour(GLsizei count, const GLuint *arrays) {
     const auto original = functionFrom<GlDeleteVertexArraysFn>(gOriginalDeleteVertexArrays);
     if (original) original(count, arrays);
-    if (count > 0 && arrays) {
-        gVertexArrayResourceEpoch.fetch_add(1, std::memory_order_acq_rel);
-        tVertexArrayCache.valid = false;
-    }
+    invalidateGlStateCaches();
 }
 
 bool framebufferCacheRequested() {
-    return glCacheEnabled(kFramebufferBindCacheMask);
+    return gModuleEnabled.load(std::memory_order_relaxed) &&
+           gFramebufferBindCache.load(std::memory_order_relaxed) &&
+           gFramebufferBindCacheReady.load(std::memory_order_acquire);
 }
 void bindFramebufferDetour(GLenum target, GLuint framebuffer) {
     const auto original = functionFrom<GlBindFramebufferFn>(gOriginalBindFramebuffer);
@@ -687,7 +482,7 @@ void bindFramebufferDetour(GLenum target, GLuint framebuffer) {
         redundant = tFramebufferCache.read == framebuffer;
     }
     if (redundant) {
-        if (gTrackGlStats.load(std::memory_order_relaxed)) gSkippedFramebufferCalls.fetch_add(1, std::memory_order_relaxed);
+        gSkippedFramebufferCalls.fetch_add(1, std::memory_order_relaxed);
         return;
     }
     original(target, framebuffer);
@@ -704,44 +499,41 @@ void bindFramebufferDetour(GLenum target, GLuint framebuffer) {
 void deleteFramebuffersDetour(GLsizei count, const GLuint *framebuffers) {
     const auto original = functionFrom<GlDeleteFramebuffersFn>(gOriginalDeleteFramebuffers);
     if (original) original(count, framebuffers);
-    if (count > 0 && framebuffers) {
-        gFramebufferResourceEpoch.fetch_add(1, std::memory_order_acq_rel);
-        tFramebufferCache.valid = false;
-    }
+    invalidateGlStateCaches();
 }
 
 void useProgramDetour(GLuint program) {
     const auto original = functionFrom<GlUseProgramFn>(gOriginalUseProgram);
     if (!original) return;
 
-    const bool cacheEnabled = glCacheEnabled(kProgramBindCacheMask);
+    const bool cacheEnabled =
+        gModuleEnabled.load(std::memory_order_relaxed) &&
+        gProgramBindCache.load(std::memory_order_relaxed) &&
+        gProgramBindCacheReady.load(std::memory_order_relaxed);
     if (!cacheEnabled) {
         tProgramCache.valid = false;
         original(program);
         return;
     }
 
-    const EGLContext context = trackedCurrentContext();
+    const EGLContext context = eglGetCurrentContext();
     if (context == EGL_NO_CONTEXT) {
         tProgramCache.valid = false;
         original(program);
         return;
     }
 
-    const std::uint64_t contextEpoch = gContextEpoch.load(std::memory_order_relaxed);
-    const std::uint64_t resourceEpoch = gProgramResourceEpoch.load(std::memory_order_relaxed);
+    const std::uint64_t epoch = gContextEpoch.load(std::memory_order_relaxed);
     if (tProgramCache.valid && tProgramCache.context == context &&
-        tProgramCache.contextEpoch == contextEpoch &&
-        tProgramCache.resourceEpoch == resourceEpoch && tProgramCache.program == program) {
-        if (gTrackGlStats.load(std::memory_order_relaxed)) gSkippedProgramBinds.fetch_add(1, std::memory_order_relaxed);
+        tProgramCache.epoch == epoch && tProgramCache.program == program) {
+        gSkippedProgramBinds.fetch_add(1, std::memory_order_relaxed);
         return;
     }
 
     original(program);
     tProgramCache.context = context;
     tProgramCache.program = program;
-    tProgramCache.contextEpoch = contextEpoch;
-    tProgramCache.resourceEpoch = resourceEpoch;
+    tProgramCache.epoch = epoch;
     tProgramCache.valid = true;
 }
 
@@ -749,8 +541,8 @@ void deleteProgramDetour(GLuint program) {
     const auto original = functionFrom<GlDeleteProgramFn>(gOriginalDeleteProgram);
     if (original) original(program);
 
-    // Invalidate program bindings across threads without flushing unrelated GL state.
-    gProgramResourceEpoch.fetch_add(1, std::memory_order_acq_rel);
+    // Invalidate every thread's cache, including shared EGL contexts.
+    gContextEpoch.fetch_add(1, std::memory_order_relaxed);
     tProgramCache.valid = false;
 }
 
@@ -758,14 +550,13 @@ void linkProgramDetour(GLuint program) {
     const auto original = functionFrom<GlLinkProgramFn>(gOriginalLinkProgram);
     if (original) original(program);
 
-    // Linking can change a program's executable; invalidate only program bindings.
-    gProgramResourceEpoch.fetch_add(1, std::memory_order_acq_rel);
+    // Linking can change a program's executable; the next bind must go through GL.
+    gContextEpoch.fetch_add(1, std::memory_order_relaxed);
     tProgramCache.valid = false;
 }
 
 void onModuleToggle(std::string_view, bool enabled) {
     gModuleEnabled.store(enabled, std::memory_order_relaxed);
-    refreshActiveGlCacheMask();
     if (!enabled) clearHudOverlay();
 }
 
@@ -806,7 +597,6 @@ void applyAutomaticProfile() {
         }
     }
 
-    refreshActiveGlCacheMask();
     invalidateGlStateCaches();
     refreshSettingsSchema();
 }
@@ -816,13 +606,9 @@ void onConfigChanged(std::string_view, std::string_view key,
     const bool enabled = parseBool(value);
     if (key == "show_fps") {
         gShowFps.store(enabled, std::memory_order_relaxed);
-        gTrackGlStats.store(enabled && gShowGlStats.load(std::memory_order_relaxed),
-                            std::memory_order_relaxed);
         if (!enabled) clearHudOverlay();
     } else if (key == "show_gl_stats") {
         gShowGlStats.store(enabled, std::memory_order_relaxed);
-        gTrackGlStats.store(enabled && gShowFps.load(std::memory_order_relaxed),
-                            std::memory_order_relaxed);
     } else if (key == "hud_refresh_ms") {
         try {
             const int refreshMs = std::stoi(std::string(value));
@@ -846,8 +632,6 @@ void onConfigChanged(std::string_view, std::string_view key,
         gVertexArrayBindCache.store(allowed && gVertexArrayBindCacheReady.load(std::memory_order_acquire), std::memory_order_relaxed);
         gFramebufferBindCache.store(allowed && gFramebufferBindCacheReady.load(std::memory_order_acquire), std::memory_order_relaxed);
         invalidateGlStateCaches();
-    } else if (key == "entity_frustum_culling") {
-        gEntityFrustumCullingEnabled.store(enabled, std::memory_order_release);
     } else if (key == "disable_vsync") {
         gManualVsyncOverride.store(true, std::memory_order_relaxed);
         gDisableVsync.store(enabled, std::memory_order_relaxed);
@@ -883,10 +667,7 @@ void onConfigChanged(std::string_view, std::string_view key,
     } else if (key == "auto_optimize") {
         gAutoOptimize.store(enabled, std::memory_order_relaxed);
         if (enabled) applyAutomaticProfile();
-        else {
-            refreshActiveGlCacheMask();
-            refreshSettingsSchema();
-        }
+        else refreshSettingsSchema();
         return;
     } else if (key == "scan_device") {
         applyAutomaticProfile();
@@ -911,10 +692,8 @@ void onConfigChanged(std::string_view, std::string_view key,
             invalidateGlStateCaches();
             refreshSettingsSchema();
         }
-        refreshActiveGlCacheMask();
         return;
     }
-    refreshActiveGlCacheMask();
     refreshSettingsSchema();
 }
 
@@ -943,7 +722,7 @@ void refreshSettingsSchema() {
     schema.category("automatic", "Automatic optimization",
                     "Detects your Android device and selects a safe performance profile.")
           .category("graphics", "Graphics optimizations",
-                    "Controls optional entity frustum culling. It activates only when all required Bedrock renderer symbols and hooks are available.")
+                    "Controls redundant graphics-state calls. Entity visibility culling is not exposed by the current safe hooks.")
           .category("hud", "HUD / UI optimizations",
                     "Shared GL state caching can reduce repeated state setup in HUD and menus as well as the rest of the renderer. It does not skip HUD widgets or redraws.")
           .defaultCategory("automatic");
@@ -1066,25 +845,8 @@ void refreshSettingsSchema() {
     addInfoNode(schema, "hud_ui_optimization_scope", "hud", "HUD / UI optimization scope",
                 "This uses shared renderer-state caches, not a HUD-only hook. HUD and menu passes can benefit when they repeat the same GL states, but vanilla widget redraw frequency and draw count are unchanged. Automatic profiles enable supported caches on Balanced / Maximum FPS devices; Arke forces them off.");
 
-    pl::modmenu::ConfigNodeV2 entityCullNode;
-    entityCullNode.id = "entity_frustum_culling";
-    entityCullNode.key = "entity_frustum_culling";
-    entityCullNode.category = "graphics";
-    entityCullNode.title = "Entity frustum culling";
-    entityCullNode.description = gEntityCullingReady.load(std::memory_order_acquire)
-        ? "Skips entity draw calls outside Bedrock's active player-camera frustum. Shadow cameras and entity simulation are left unchanged."
-        : "Unavailable on this game binary: required native renderer symbols/hooks were not found. The toggle cannot enable an inactive hook.";
-    entityCullNode.type = pl::modmenu::ConfigControlTypeV2::Toggle;
-    entityCullNode.defaultValue = "true";
-    entityCullNode.currentValue =
-        (gEntityFrustumCullingEnabled.load(std::memory_order_relaxed) &&
-         gEntityCullingReady.load(std::memory_order_acquire)) ? "true" : "false";
-    entityCullNode.hasCurrentValue = true;
-    schema.node(std::move(entityCullNode));
-
-    addInfoNode(schema, "entity_culling_status", "graphics", "Render optimization status",
-        std::string("Entity frustum culling: ") +
-        (gEntityCullingReady.load(std::memory_order_acquire) ? "hook ready" : "unavailable"));
+    addInfoNode(schema, "entity_culling_status", "graphics", "Entity / block-entity culling",
+                "Not enabled: the current safe hook set does not expose Bedrock's entity visibility list. Sodium+ will not hide entities or block entities through generic GL calls.");
 
     addInfoNode(schema, "shader_compatibility", "graphics", "Shader-mod compatibility",
                 gArkeDetected.load(std::memory_order_relaxed)
@@ -1169,7 +931,7 @@ BedrockSodiumMod::BedrockSodiumMod()
     : mSelf(*ll::mod::NativeMod::current()) {}
 
 bool BedrockSodiumMod::load() {
-    mSelf.getLogger().info("Sodium+ 2.1.8 loaded for Android ARM64 / Minecraft 1.26.70");
+    mSelf.getLogger().info("Sodium+ 2.1.9 loaded for Android ARM64 / Minecraft 1.26.70");
     return true;
 }
 
@@ -1219,7 +981,6 @@ bool BedrockSodiumMod::enable() {
 
 bool BedrockSodiumMod::disable() {
     detail::gModuleEnabled.store(false, std::memory_order_relaxed);
-    detail::gActiveGlCacheMask.store(0, std::memory_order_release);
     detail::gProgramBindCache.store(false, std::memory_order_relaxed);
     detail::gProgramBindCacheReady.store(false, std::memory_order_relaxed);
     detail::gTextureBindCache.store(false, std::memory_order_relaxed);
@@ -1371,14 +1132,6 @@ bool BedrockSodiumMod::installHooks() {
             deleteFramebuffers, reinterpret_cast<void *>(&detail::deleteFramebuffersDetour),
             &detail::gOriginalDeleteFramebuffers);
     }
-    // Resolve against the already-loaded game image only. Never dlopen a second game instance.
-    if (!mMinecraftLibrary) {
-        mMinecraftLibrary = dlopen("libminecraftpe.so", RTLD_NOW | RTLD_NOLOAD);
-    }
-    detail::installBedrockRenderOptimizations(
-        *this, mMinecraftLibrary, mCameraRenderHook, mEntityRenderBasicHook,
-        mEntityRenderCameraHook);
-
     const bool contextHooksReady = mMakeCurrentHook.installed() && mDestroyContextHook.installed();
     const bool programCacheHooksReady = contextHooksReady && mUseProgramHook.installed() &&
         mDeleteProgramHook.installed() && mLinkProgramHook.installed();
@@ -1395,7 +1148,6 @@ bool BedrockSodiumMod::installHooks() {
     detail::gBufferBindCacheReady.store(bufferCacheHooksReady, std::memory_order_release);
     detail::gVertexArrayBindCacheReady.store(vertexArrayCacheHooksReady, std::memory_order_release);
     detail::gFramebufferBindCacheReady.store(framebufferCacheHooksReady, std::memory_order_release);
-    detail::refreshActiveGlCacheMask();
     if (!programCacheHooksReady) mSelf.getLogger().warn("Program-bind cache unavailable: required hooks did not all install");
     if (!textureCacheHooksReady) mSelf.getLogger().warn("Texture-bind cache unavailable: required hooks did not all install");
     if (!bufferCacheHooksReady) mSelf.getLogger().warn("Array-buffer cache unavailable: required hooks did not all install");
@@ -1405,11 +1157,6 @@ bool BedrockSodiumMod::installHooks() {
 }
 
 void BedrockSodiumMod::removeHooks() {
-    mEntityRenderCameraHook.reset();
-    mEntityRenderBasicHook.reset();
-    mCameraRenderHook.reset();
-    detail::gEntityCullingReady.store(false, std::memory_order_release);
-    detail::tActivePlayerCamera = nullptr;
     mSwapBuffersHook.reset();
     mSwapIntervalHook.reset();
     mMakeCurrentHook.reset();
@@ -1448,15 +1195,10 @@ void BedrockSodiumMod::removeHooks() {
     detail::gBufferBindCacheReady.store(false, std::memory_order_release);
     detail::gVertexArrayBindCacheReady.store(false, std::memory_order_release);
     detail::gFramebufferBindCacheReady.store(false, std::memory_order_release);
-    detail::refreshActiveGlCacheMask();
     detail::invalidateGlStateCaches();
 }
 
 void BedrockSodiumMod::closeGraphicsLibraries() {
-    if (mMinecraftLibrary) {
-        dlclose(mMinecraftLibrary);
-        mMinecraftLibrary = nullptr;
-    }
     if (mGlesFallbackLibrary) {
         dlclose(mGlesFallbackLibrary);
         mGlesFallbackLibrary = nullptr;
