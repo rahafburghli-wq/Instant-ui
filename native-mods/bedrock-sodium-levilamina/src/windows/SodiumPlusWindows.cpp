@@ -1,4 +1,5 @@
 #include "SodiumPlusCore.h"
+#include "RenderOptimizations.h"
 
 #include <windows.h>
 #include <d3d12.h>
@@ -269,6 +270,8 @@ void writeDefaultConfig() {
          << L"optimize_hud_ui_state_calls=1\n"
          << L"vsync_manual_override=0\n"
          << L"disable_vsync=0\n"
+         << L"entity_frustum_culling=1\n"
+         << L"chunk_material_cache=1\n"
          << L"hud_enabled=0\n"
          << L"hud_show_state_stats=0\n"
          << L"hud_refresh_ms=500\n";
@@ -294,6 +297,8 @@ void reloadConfig() {
     bool disableVsync = gDisableVsync.load(std::memory_order_relaxed);
     bool hudEnabled = gHudEnabled.load(std::memory_order_relaxed);
     bool hudShowStateStats = gHudShowStateStats.load(std::memory_order_relaxed);
+    bool entityFrustumCulling = true;
+    bool chunkMaterialCache = true;
     int refresh = gHudRefreshMs.load(std::memory_order_relaxed);
 
     bool sawHudUiSetting = false;
@@ -370,6 +375,7 @@ void reloadConfig() {
     gHudEnabled.store(hudEnabled, std::memory_order_relaxed);
     gHudShowStateStats.store(hudShowStateStats, std::memory_order_relaxed);
     gHudRefreshMs.store(std::clamp(refresh, 250, 2000), std::memory_order_relaxed);
+    SodiumPlusRenderOptimizationsSetSettings(entityFrustumCulling, chunkMaterialCache);
 }
 
 bool createHook(void* target, void* detour, void** original, const wchar_t* label) {
@@ -1131,6 +1137,9 @@ DWORD WINAPI initializeThreadProc(void*) {
 
     reloadConfig();
     installModuleHooks();
+    if (!SodiumPlusRenderOptimizationsStart()) {
+        logLine(L"Native entity/chunk render hooks were unavailable; those optimizations remain inactive.");
+    }
 
     gOverlayThread = CreateThread(nullptr, 0, overlayThreadProc, nullptr, 0, nullptr);
     if (!gOverlayThread) logLine(L"HUD overlay thread could not be started.");
@@ -1209,6 +1218,7 @@ bool SodiumPlusStop() {
         }
         gInstalledHookTargets.clear();
     }
+    SodiumPlusRenderOptimizationsStop();
     clearCommandStateCache();
     gPrimarySwapChain.store(nullptr, std::memory_order_relaxed);
     gOriginalD3D12CreateDevice = nullptr;
