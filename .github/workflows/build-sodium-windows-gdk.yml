@@ -76,15 +76,28 @@ jobs:
           $notes = @'
           ## Sodium+ 2.1.0 for Minecraft Bedrock 1.26.70
 
-          This release contains separate platform packages:
-          - **Android ARM64:** `sodium-plus-2.1.0-arm64-v8a.levipack`
-          - **Windows GDK x64:** `sodium-plus-2.1.0-windows-x64.mcmod`
+          This release contains two separate platform packages:
+          - **Android ARM64:** \`sodium-plus-2.1.0-arm64-v8a.levipack\`
+          - **Windows GDK x64:** \`sodium-plus-2.1.0-windows-x64.mcmod\`
 
-          The Windows port includes optional FPS/frame-time HUD, optional VSync override, and opt-in experimental D3D12 graphics-state call culling. It does **not** implement entity or block-entity visibility culling. Arke detection disables D3D12 state-call suppression as a compatibility mitigation.
+          ### Android HUD / UI optimization
+          - The shared EGL/OpenGL ES state caches reduce redundant program, active-texture/texture, array-buffer, vertex-array and framebuffer state changes. They can also reduce setup overhead during HUD and menu rendering when the same states are repeated.
+          - Device-aware profile scans Android manufacturer/model, SoC, RAM and CPU cores.
+          - Optional FPS/frame-time overlay and GL skipped-call counters; both are off by default.
+          - Arke detection disables GL state caches for renderer compatibility.
 
-          Windows settings currently use `config.ini` beside the DLL. HUD and state-call culling default to off. Windows CI verifies the x64 DLL and package structure; the Windows mod still needs testing in a real Minecraft GDK instance.
+          ### Windows HUD / UI optimization
+          - Automatic profile scans total RAM and logical processor count.
+          - Shared D3D12 state caches skip duplicate pipeline/root signature, primitive topology, viewport, scissor, blend-factor, stencil-reference and descriptor-heap calls.
+          - Optional FPS/frame-time overlay and D3D12 skipped-call counters; both are off by default.
+          - Arke detection disables D3D12 state caches for renderer compatibility.
+          - Windows settings are edited in \`config.ini\` beside the DLL; there is no matching in-launcher settings screen yet.
 
-          The Android package is unchanged. This release does not include Instant UI or Instant Inventory.
+          **Important limits:** These optimizations reduce redundant graphics-state setup across rendering, including eligible HUD/menu passes. They do not remove vanilla HUD widgets, lower vanilla HUD redraw frequency, skip HUD draw calls, or implement entity/block-entity visibility culling. The Android and Windows builds use different graphics APIs and platform-specific implementations.
+
+          The Windows DLL and package pass x64 CI validation, but the Windows mod still needs testing in a real Minecraft GDK instance. Android CI validates the ARM64 ELF, preloader registration symbol, LeviPack contents and Bedrock 1.26.70 manifest; real-device behavior still needs testing.
+
+          No Instant UI or Instant Inventory files are bundled.
           '@
           $notesPath = Join-Path $env:RUNNER_TEMP "sodium-plus-release-notes.md"
           Set-Content -Path $notesPath -Value $notes -Encoding utf8
