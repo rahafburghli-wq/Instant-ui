@@ -12,29 +12,28 @@ This is a separate Windows x64 native build for LeviLauncher GDK instances. It i
 
 ## Windows-specific features
 
+- **HUD/UI state optimization:** on by default through shared D3D12 state-call caching. It skips repeated `SetPipelineState` and `SetGraphicsRootSignature` calls on tracked command lists. This can reduce state-setup overhead in HUD/menu passes when those passes repeat the same states, as well as in world rendering.
 - Optional FPS and frame-time HUD, implemented as a click-through Windows overlay. It is off by default. Some exclusive-fullscreen/window-composition modes may prevent an external overlay from appearing.
 - HUD refresh interval configurable from 250 to 2000 ms.
 - Optional VSync disabling through DXGI `Present` / `Present1` interception. It is off by default; the game/display's normal sync interval is preserved.
-- Experimental D3D12 graphics-state call culling: skips repeated `SetPipelineState` and `SetGraphicsRootSignature` calls on tracked command lists. It is off by default.
-- If an `Arke` folder is detected beside Sodium+ in the instance's `mods` directory, D3D12 state-call suppression is disabled to reduce renderer-hook conflicts.
+- If an `Arke` folder is detected beside Sodium+ in the instance's `mods` directory, D3D12 state-call suppression is automatically disabled to reduce renderer-hook conflicts.
 
-**This is not entity or block-entity visibility culling.** It does not hide off-screen entities or chunks. True visibility culling requires a verified Bedrock scene/visibility hook, which this Windows port does not implement.
+**Scope and limits:** this is shared graphics-state optimization, not a HUD-only renderer hook. It does not skip HUD widgets, lower the game's HUD redraw frequency, or hide off-screen entities / block entities. True widget/draw-call culling requires a verified Bedrock UI/render-list hook, which this port does not implement. The optimization only skips redundant state-setting calls; FPS gains depend on the game's actual command stream.
 
 ## Configuration
 
 After the first launch, Sodium+ creates `config.ini` beside `sodium-plus.dll`. Close Minecraft before editing it:
 
 ```ini
+optimize_hud_ui_state_calls=1
 disable_vsync=0
-skip_redundant_pipeline_state=0
-skip_redundant_root_signature=0
 hud_enabled=0
 hud_refresh_ms=500
 ```
 
-Set a value to `1` to enable a toggle and `0` to disable it. `hud_refresh_ms` is clamped to 250–2000. The configuration is re-read while the game is running, approximately once per second.
+Set `optimize_hud_ui_state_calls` to `1` to enable shared D3D12 state caching, or `0` to disable it. It defaults to `1`. Older config files using `skip_redundant_pipeline_state` and `skip_redundant_root_signature` remain supported when the new setting is absent. `hud_refresh_ms` is clamped to 250–2000. The configuration is re-read while the game is running, approximately once per second.
 
-`SodiumPlus.log` is written beside the DLL. If a renderer issue appears, keep both `skip_redundant_*` settings at `0`. With Arke present, the state-call settings remain disabled automatically.
+`SodiumPlus.log` is written beside the DLL. If graphics or menu issues appear, set `optimize_hud_ui_state_calls=0` and relaunch. With Arke present, state-call suppression is disabled automatically regardless of the config value.
 
 ## Build and verification
 
