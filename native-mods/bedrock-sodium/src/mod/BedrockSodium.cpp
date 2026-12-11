@@ -253,6 +253,14 @@ struct PlayerCameraScope {
 void cameraRenderDetour(void* self, void* context, const void* renderObject, void* clientInstance) {
     const auto original = functionFrom<CameraRenderFn>(gOriginalCameraRender);
     if (!original) return;
+    // Keep runtime opt-out cheap too: do not classify cameras unless culling
+    // is active and the complete actor/camera hook set is ready.
+    if (!gModuleEnabled.load(std::memory_order_relaxed) ||
+        !gEntityFrustumCullingEnabled.load(std::memory_order_relaxed) ||
+        !gEntityCullingReady.load(std::memory_order_acquire)) {
+        original(self, context, renderObject, clientInstance);
+        return;
+    }
     const auto getType = functionFrom<CameraGetTypeFn>(gOriginalCameraGetType);
     // LevelRendererCameraType::Player == 2; shadow and map cameras stay untouched.
     const bool isPlayerCamera = getType && getType(self) == 2;
