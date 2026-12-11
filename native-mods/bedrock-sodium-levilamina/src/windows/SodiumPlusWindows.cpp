@@ -182,7 +182,7 @@ std::atomic<std::uint64_t> gSkippedDescriptorHeapCalls{0};
 
 HWND gOverlayWindow = nullptr;
 std::mutex gHudTextMutex;
-std::wstring gHudText = L"Sodium+ 2.1.4 | Waiting for frames";
+std::wstring gHudText = L"Sodium+ 2.1.5 | Waiting for frames";
 
 std::int64_t nowNs() {
     return std::chrono::duration_cast<std::chrono::nanoseconds>(
@@ -340,6 +340,8 @@ void reloadConfig() {
         } else if (key == L"disable_vsync") {
             disableVsync = parseBool(value, disableVsync);
             sawVsyncSetting = true;
+        } else if (key == L"entity_frustum_culling") {
+            entityFrustumCulling = parseBool(value, entityFrustumCulling);
         }
         // Backward compatibility with the first Windows preview config.
         else if (key == L"skip_redundant_pipeline_state") {
@@ -1027,7 +1029,7 @@ void refreshHudText() {
     std::wostringstream text;
     text.setf(std::ios::fixed);
     text.precision(1);
-    text << L"Sodium+ 2.1.4   " << gFramesPerSecond.load(std::memory_order_relaxed)
+    text << L"Sodium+ 2.1.5   " << gFramesPerSecond.load(std::memory_order_relaxed)
          << L" FPS   " << gFrameTimeMs.load(std::memory_order_relaxed) << L" ms";
     if (gHudShowStateStats.load(std::memory_order_relaxed)) {
         const auto pso = gSkippedPipelineStateCalls.load(std::memory_order_relaxed);
@@ -1041,7 +1043,9 @@ void refreshHudText() {
         text << L"   D3D skips P/R/T/V/S/B/St/H: "
              << pso << L"/" << root << L"/" << topology << L"/"
              << viewports << L"/" << scissors << L"/" << blend << L"/"
-             << stencil << L"/" << heaps;
+             << stencil << L"/" << heaps
+             << L"   Entity draws culled: "
+             << SodiumPlusRenderOptimizationsGetCulledDrawCount();
     }
     std::lock_guard lock(gHudTextMutex);
     gHudText = text.str();
@@ -1224,7 +1228,7 @@ void installModuleHooks() {
 }
 
 DWORD WINAPI initializeThreadProc(void*) {
-    logLine(L"Sodium+ 2.1.4 LeviLamina Windows x64 client loaded.");
+    logLine(L"Sodium+ 2.1.5 LeviLamina Windows x64 client loaded.");
     writeDefaultConfig();
     scanWindowsPerformanceProfile();
 
@@ -1235,16 +1239,33 @@ DWORD WINAPI initializeThreadProc(void*) {
     reloadConfig();
     installModuleHooks();
     if (!SodiumPlusRenderOptimizationsStart()) {
-        logLine(L"Native entity frustum-culling hooks were unavailable; entity culling remains inactive.");
+        logLine(L"Native player-camera/entity render hooks were unavailable; entity culling remains inactive.");
+    } else {
+        logLine(L"Entity frustum culling is hooked on LevelRendererPlayer::render and both actor render overloads.");
     }
 
     gOverlayThread = CreateThread(nullptr, 0, overlayThreadProc, nullptr, 0, nullptr);
     if (!gOverlayThread) logLine(L"HUD overlay thread could not be started.");
 
     auto lastConfigRead = std::chrono::steady_clock::now();
+    auto lastCullingReport = lastConfigRead;
+    std::uint64_t lastReportedCulledDraws = 0;
     while (gRunning.load(std::memory_order_relaxed)) {
         std::this_thread::sleep_for(250ms);
         const auto now = std::chrono::steady_clock::now();
+
+        // Report only when the hook has actually skipped actor draws; this
+        // distinguishes a merely installed hook from working culling.
+        if (now - lastCullingReport >= 10s) {
+            const auto culled = SodiumPlusRenderOptimizationsGetCulledDrawCount();
+            if (culled > lastReportedCulledDraws) {
+                logLine(L"Entity frustum culling has skipped " +
+                    std::to_wstring(culled) + L" actor draw calls so far.");
+                lastReportedCulledDraws = culled;
+            }
+            lastCullingReport = now;
+        }
+
         if (now - lastConfigRead >= 1s) {
             const bool wasArke = gArkeDetected.load(std::memory_order_relaxed);
             const bool isArke = detectArkeFolder();

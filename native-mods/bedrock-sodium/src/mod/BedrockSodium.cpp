@@ -19,6 +19,7 @@
 
 #include <pl/ModMenu.hpp>
 #include <pl/memory/Hook.hpp>
+#include <pl/memory/Vtable.hpp>
 
 namespace bedrock_sodium {
 namespace detail {
@@ -94,6 +95,7 @@ std::atomic<float> gFrameMilliseconds{0.0f};
 
 std::atomic<bool> gEntityFrustumCullingEnabled{true};
 std::atomic<bool> gEntityCullingReady{false};
+std::atomic<std::uint64_t> gEntityCulledDrawCalls{0};
 thread_local void* tActivePlayerCamera{};
 
 void *gOriginalSwapBuffers{};
@@ -215,7 +217,11 @@ bool shouldCullEntity(void* actor) {
     const void* bounds = getAabb(actor);
     if (!bounds) return false;
     // Let Bedrock perform its own AABB/frustum test. Never modify actor state.
-    return !isVisible(tActivePlayerCamera, bounds, true);
+    const bool visible = isVisible(tActivePlayerCamera, bounds, true);
+    if (!visible) {
+        gEntityCulledDrawCalls.fetch_add(1, std::memory_order_relaxed);
+    }
+    return !visible;
 }
 
 struct PlayerCameraScope {
@@ -230,12 +236,13 @@ void cameraRenderDetour(void* self, void* context, const void* renderObject, voi
     const auto original = functionFrom<CameraRenderFn>(gOriginalCameraRender);
     if (!original) return;
     const auto getType = functionFrom<CameraGetTypeFn>(gOriginalCameraGetType);
-    // LevelRendererCameraType::Player == 2; leave shadow and map cameras untouched.
+    // LevelRendererCameraType::Player == 2; shadow and map cameras stay untouched.
     const bool isPlayerCamera = getType && getType(self) == 2;
-    if (!isPlayerCamera || !gEntityCullingReady.load(std::memory_order_relaxed)) {
+    if (!isPlayerCamera || !gEntityCullingReady.load(std::memory_order_acquire)) {
         original(self, context, renderObject, clientInstance);
         return;
     }
+
     PlayerCameraScope scope{self};
     original(self, context, renderObject, clientInstance);
 }
@@ -261,11 +268,23 @@ void installBedrockRenderOptimizations(BedrockSodiumMod& mod,
                                        pl::memory::HookHandle& cameraHook,
                                        pl::memory::HookHandle& basicActorHook,
                                        pl::memory::HookHandle& cameraActorHook) {
-    const auto cameraRender = findGameSymbol(
+    auto cameraRender = findGameSymbol(
         gameLibrary,
         "_ZN19LevelRendererCamera6renderER22BaseActorRenderContextRK16ViewRenderObjectR15IClientInstance");
-    const auto cameraType = findGameSymbol(
+    if (!cameraRender) {
+        // render() is the 23rd virtual method after the two destructor slots.
+        const auto render = pl::memory::resolveVtableFunction(
+            "19LevelRendererCamera", 24, "libminecraftpe.so");
+        cameraRender = reinterpret_cast<void*>(render);
+    }
+    auto cameraType = findGameSymbol(
         gameLibrary, "_ZNK19LevelRendererCamera13getCameraTypeEv");
+    if (!cameraType) {
+        // getCameraType() follows the two destructor slots in the base vtable.
+        const auto getType = pl::memory::resolveVtableFunction(
+            "19LevelRendererCamera", 2, "libminecraftpe.so");
+        cameraType = reinterpret_cast<void*>(getType);
+    }
     const auto actorRenderBasic = findGameSymbol(
         gameLibrary, "_ZN21ActorRenderDispatcher6renderER22BaseActorRenderContextR5Actorb");
     const auto actorRenderCamera = findGameSymbol(
@@ -300,12 +319,12 @@ void installBedrockRenderOptimizations(BedrockSodiumMod& mod,
                 "Entity frustum culling symbols were found but one or more hooks failed; disabled safely.");
         } else {
             mod.getSelf().getLogger().info(
-                "Entity frustum culling is available (player camera only; shadow cameras excluded).");
+                "Entity frustum culling is installed on LevelRendererCamera::render and classifies the active camera through getCameraType (player camera only; shadow cameras excluded).");
         }
     } else {
         gEntityCullingReady.store(false, std::memory_order_release);
         mod.getSelf().getLogger().warn(
-            "Entity frustum culling unavailable: required Bedrock render symbols were not exported by this game build.");
+            "Entity frustum culling unavailable: LevelRendererCamera::render, getCameraType, or an actor/AABB visibility hook could not be resolved on this game build.");
     }
 
 
@@ -1045,15 +1064,20 @@ void refreshSettingsSchema() {
         : "Unavailable on this game binary: required native renderer symbols/hooks were not found. The toggle cannot enable an inactive hook.";
     entityCullNode.type = pl::modmenu::ConfigControlTypeV2::Toggle;
     entityCullNode.defaultValue = "true";
+    // Keep the requested setting visible even when a game build cannot resolve
+    // the native hooks. Hook readiness is a separate diagnostic, not the toggle.
     entityCullNode.currentValue =
-        (gEntityFrustumCullingEnabled.load(std::memory_order_relaxed) &&
-         gEntityCullingReady.load(std::memory_order_acquire)) ? "true" : "false";
+        gEntityFrustumCullingEnabled.load(std::memory_order_relaxed) ? "true" : "false";
     entityCullNode.hasCurrentValue = true;
     schema.node(std::move(entityCullNode));
 
-    addInfoNode(schema, "entity_culling_status", "graphics", "Render optimization status",
-        std::string("Entity frustum culling: ") +
-        (gEntityCullingReady.load(std::memory_order_acquire) ? "hook ready" : "unavailable"));
+    addInfoNode(schema, "entity_culling_status", "graphics", "Entity culling diagnostics",
+        std::string("Setting: ") +
+        (gEntityFrustumCullingEnabled.load(std::memory_order_relaxed) ? "on" : "off") +
+        " | Player-camera hook: " +
+        (gEntityCullingReady.load(std::memory_order_acquire) ? "ready" : "unavailable") +
+        " | Entity draw calls actually skipped: " +
+        std::to_string(gEntityCulledDrawCalls.load(std::memory_order_relaxed)));
 
     addInfoNode(schema, "shader_compatibility", "graphics", "Shader-mod compatibility",
                 gArkeDetected.load(std::memory_order_relaxed)
@@ -1138,7 +1162,7 @@ BedrockSodiumMod::BedrockSodiumMod()
     : mSelf(*ll::mod::NativeMod::current()) {}
 
 bool BedrockSodiumMod::load() {
-    mSelf.getLogger().info("Sodium+ 2.1.3 loaded for Android ARM64 / Minecraft 1.26.70");
+    mSelf.getLogger().info("Sodium+ 2.1.5 loaded for Android ARM64 / Minecraft 1.26.70");
     return true;
 }
 
