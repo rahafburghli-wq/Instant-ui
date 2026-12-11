@@ -382,48 +382,41 @@ bool createHook(void* target, void* detour, void** original, const wchar_t* labe
     return true;
 }
 
-CommandState readCommandState(ID3D12GraphicsCommandList* list) {
+template <typename Predicate>
+bool commandStateMatches(ID3D12GraphicsCommandList* list, Predicate&& predicate) {
     std::shared_lock lock(gCommandStateMutex);
     const auto it = gCommandStates.find(list);
-    return it == gCommandStates.end() ? CommandState{} : it->second;
+    return it != gCommandStates.end() && predicate(it->second);
 }
 
-void updatePipelineState(ID3D12GraphicsCommandList* list, ID3D12PipelineState* pipeline) {
+template <typename Mutator>
+void updateCommandState(ID3D12GraphicsCommandList* list, Mutator&& mutator) {
     std::unique_lock lock(gCommandStateMutex);
-    auto& state = gCommandStates[list];
-    state.pipelineState = pipeline;
-    state.pipelineKnown = true;
+    mutator(gCommandStates[list]);
 }
 
-void updateRootSignature(ID3D12GraphicsCommandList* list, ID3D12RootSignature* root) {
+void invalidateCommandState(ID3D12GraphicsCommandList* list) {
     std::unique_lock lock(gCommandStateMutex);
     auto& state = gCommandStates[list];
-    state.graphicsRootSignature = root;
-    state.rootSignatureKnown = true;
+    state = CommandState{};
 }
 
 void resetCommandState(ID3D12GraphicsCommandList* list, ID3D12PipelineState* pipeline) {
     std::unique_lock lock(gCommandStateMutex);
     auto& state = gCommandStates[list];
+    state = CommandState{};
     state.pipelineState = pipeline;
-    state.graphicsRootSignature = nullptr;
     state.pipelineKnown = true;
-    state.rootSignatureKnown = true;
 }
 
-HRESULT STDMETHODCALLTYPE commandListResetDetour(
+void STDMETHODCALLTYPE commandListResetDetour(
     ID3D12GraphicsCommandList* self,
     ID3D12CommandAllocator* allocator,
     ID3D12PipelineState* initialState) {
     const auto original = gOriginalCommandListReset;
-    if (!original) return E_FAIL;
+    if (!original) return;
     const HRESULT result = original(self, allocator, initialState);
-    if (SUCCEEDED(result) &&
-        (gSkipPipelineState.load(std::memory_order_relaxed) ||
-         gSkipRootSignature.load(std::memory_order_relaxed))) {
-        resetCommandState(self, initialState);
-    }
-    return result;
+    if (SUCCEEDED(result)) invalidateCommandState(self);
 }
 
 void STDMETHODCALLTYPE commandListClearStateDetour(
@@ -432,9 +425,12 @@ void STDMETHODCALLTYPE commandListClearStateDetour(
     const auto original = gOriginalCommandListClearState;
     if (!original) return;
     original(self, pipelineState);
-    if (gSkipPipelineState.load(std::memory_order_relaxed) ||
-        gSkipRootSignature.load(std::memory_order_relaxed)) {
-        resetCommandState(self, pipelineState);
+    invalidateCommandState(self);
+    if (gSkipPipelineState.load(std::memory_order_relaxed)) {
+        updateCommandState(self, [pipelineState](CommandState& state) {
+            state.pipelineState = pipelineState;
+            state.pipelineKnown = true;
+        });
     }
 }
 
@@ -443,15 +439,21 @@ void STDMETHODCALLTYPE setPipelineStateDetour(
     ID3D12PipelineState* pipelineState) {
     const auto original = gOriginalSetPipelineState;
     if (!original) return;
-
     if (!gSkipPipelineState.load(std::memory_order_relaxed)) {
         original(self, pipelineState);
         return;
     }
-    const auto state = readCommandState(self);
-    if (state.pipelineKnown && state.pipelineState == pipelineState) return;
+    if (commandStateMatches(self, [pipelineState](const CommandState& state) {
+            return state.pipelineKnown && state.pipelineState == pipelineState;
+        })) {
+        gSkippedPipelineStateCalls.fetch_add(1, std::memory_order_relaxed);
+        return;
+    }
     original(self, pipelineState);
-    updatePipelineState(self, pipelineState);
+    updateCommandState(self, [pipelineState](CommandState& state) {
+        state.pipelineState = pipelineState;
+        state.pipelineKnown = true;
+    });
 }
 
 void STDMETHODCALLTYPE setGraphicsRootSignatureDetour(
@@ -459,15 +461,174 @@ void STDMETHODCALLTYPE setGraphicsRootSignatureDetour(
     ID3D12RootSignature* rootSignature) {
     const auto original = gOriginalSetGraphicsRootSignature;
     if (!original) return;
-
     if (!gSkipRootSignature.load(std::memory_order_relaxed)) {
         original(self, rootSignature);
         return;
     }
-    const auto state = readCommandState(self);
-    if (state.rootSignatureKnown && state.graphicsRootSignature == rootSignature) return;
+    if (commandStateMatches(self, [rootSignature](const CommandState& state) {
+            return state.rootSignatureKnown && state.graphicsRootSignature == rootSignature;
+        })) {
+        gSkippedRootSignatureCalls.fetch_add(1, std::memory_order_relaxed);
+        return;
+    }
     original(self, rootSignature);
-    updateRootSignature(self, rootSignature);
+    updateCommandState(self, [rootSignature](CommandState& state) {
+        state.graphicsRootSignature = rootSignature;
+        state.rootSignatureKnown = true;
+    });
+}
+
+void STDMETHODCALLTYPE setPrimitiveTopologyDetour(
+    ID3D12GraphicsCommandList* self, D3D12_PRIMITIVE_TOPOLOGY topology) {
+    const auto original = gOriginalSetPrimitiveTopology;
+    if (!original) return;
+    if (!gSkipPipelineState.load(std::memory_order_relaxed)) {
+        original(self, topology);
+        return;
+    }
+    if (commandStateMatches(self, [topology](const CommandState& state) {
+            return state.primitiveTopologyKnown && state.primitiveTopology == topology;
+        })) {
+        gSkippedTopologyCalls.fetch_add(1, std::memory_order_relaxed);
+        return;
+    }
+    original(self, topology);
+    updateCommandState(self, [topology](CommandState& state) {
+        state.primitiveTopology = topology;
+        state.primitiveTopologyKnown = true;
+    });
+}
+
+void STDMETHODCALLTYPE setViewportsDetour(
+    ID3D12GraphicsCommandList* self, UINT count, const D3D12_VIEWPORT* viewports) {
+    const auto original = gOriginalSetViewports;
+    if (!original) return;
+    if (!gSkipPipelineState.load(std::memory_order_relaxed) ||
+        count > kMaxStateViewports || (count != 0 && !viewports)) {
+        original(self, count, viewports);
+        if (count > kMaxStateViewports || (count != 0 && !viewports)) {
+            updateCommandState(self, [](CommandState& state) { state.viewportsKnown = false; });
+        }
+        return;
+    }
+    if (commandStateMatches(self, [count, viewports](const CommandState& state) {
+            return state.viewportsKnown && state.viewportCount == count &&
+                (count == 0 || std::memcmp(state.viewports.data(), viewports,
+                    count * sizeof(D3D12_VIEWPORT)) == 0);
+        })) {
+        gSkippedViewportCalls.fetch_add(1, std::memory_order_relaxed);
+        return;
+    }
+    original(self, count, viewports);
+    updateCommandState(self, [count, viewports](CommandState& state) {
+        state.viewportCount = count;
+        if (count != 0) std::copy_n(viewports, count, state.viewports.begin());
+        state.viewportsKnown = true;
+    });
+}
+
+void STDMETHODCALLTYPE setScissorRectsDetour(
+    ID3D12GraphicsCommandList* self, UINT count, const D3D12_RECT* rects) {
+    const auto original = gOriginalSetScissorRects;
+    if (!original) return;
+    if (!gSkipPipelineState.load(std::memory_order_relaxed) ||
+        count > kMaxStateViewports || (count != 0 && !rects)) {
+        original(self, count, rects);
+        if (count > kMaxStateViewports || (count != 0 && !rects)) {
+            updateCommandState(self, [](CommandState& state) { state.scissorRectsKnown = false; });
+        }
+        return;
+    }
+    if (commandStateMatches(self, [count, rects](const CommandState& state) {
+            return state.scissorRectsKnown && state.scissorCount == count &&
+                (count == 0 || std::memcmp(state.scissorRects.data(), rects,
+                    count * sizeof(D3D12_RECT)) == 0);
+        })) {
+        gSkippedScissorCalls.fetch_add(1, std::memory_order_relaxed);
+        return;
+    }
+    original(self, count, rects);
+    updateCommandState(self, [count, rects](CommandState& state) {
+        state.scissorCount = count;
+        if (count != 0) std::copy_n(rects, count, state.scissorRects.begin());
+        state.scissorRectsKnown = true;
+    });
+}
+
+void STDMETHODCALLTYPE setBlendFactorDetour(
+    ID3D12GraphicsCommandList* self, const FLOAT* factor) {
+    const auto original = gOriginalSetBlendFactor;
+    if (!original) return;
+    if (!gSkipPipelineState.load(std::memory_order_relaxed)) {
+        original(self, factor);
+        return;
+    }
+    const std::array<FLOAT, 4> requested = factor
+        ? std::array<FLOAT, 4>{factor[0], factor[1], factor[2], factor[3]}
+        : std::array<FLOAT, 4>{1.0f, 1.0f, 1.0f, 1.0f};
+    if (commandStateMatches(self, [&requested](const CommandState& state) {
+            return state.blendFactorKnown &&
+                std::memcmp(state.blendFactor.data(), requested.data(),
+                    sizeof(FLOAT) * requested.size()) == 0;
+        })) {
+        gSkippedBlendFactorCalls.fetch_add(1, std::memory_order_relaxed);
+        return;
+    }
+    original(self, factor);
+    updateCommandState(self, [&requested](CommandState& state) {
+        state.blendFactor = requested;
+        state.blendFactorKnown = true;
+    });
+}
+
+void STDMETHODCALLTYPE setStencilReferenceDetour(
+    ID3D12GraphicsCommandList* self, UINT reference) {
+    const auto original = gOriginalSetStencilReference;
+    if (!original) return;
+    if (!gSkipPipelineState.load(std::memory_order_relaxed)) {
+        original(self, reference);
+        return;
+    }
+    if (commandStateMatches(self, [reference](const CommandState& state) {
+            return state.stencilReferenceKnown && state.stencilReference == reference;
+        })) {
+        gSkippedStencilCalls.fetch_add(1, std::memory_order_relaxed);
+        return;
+    }
+    original(self, reference);
+    updateCommandState(self, [reference](CommandState& state) {
+        state.stencilReference = reference;
+        state.stencilReferenceKnown = true;
+    });
+}
+
+void STDMETHODCALLTYPE setDescriptorHeapsDetour(
+    ID3D12GraphicsCommandList* self, UINT count, ID3D12DescriptorHeap* const* heaps) {
+    const auto original = gOriginalSetDescriptorHeaps;
+    if (!original) return;
+    if (!gSkipPipelineState.load(std::memory_order_relaxed) ||
+        count > kMaxDescriptorHeaps || (count != 0 && !heaps)) {
+        original(self, count, heaps);
+        if (count > kMaxDescriptorHeaps || (count != 0 && !heaps)) {
+            updateCommandState(self, [](CommandState& state) { state.descriptorHeapsKnown = false; });
+        }
+        return;
+    }
+    if (commandStateMatches(self, [count, heaps](const CommandState& state) {
+            return state.descriptorHeapsKnown && state.descriptorHeapCount == count &&
+                (count == 0 || std::equal(state.descriptorHeaps.begin(),
+                    state.descriptorHeaps.begin() + count, heaps));
+        })) {
+        gSkippedDescriptorHeapCalls.fetch_add(1, std::memory_order_relaxed);
+        return;
+    }
+    original(self, count, heaps);
+    updateCommandState(self, [count, heaps](CommandState& state) {
+        state.descriptorHeapCount = count;
+        state.descriptorHeaps.fill(nullptr);
+        for (UINT i = 0; i < count; ++i) state.descriptorHeaps[i] = heaps[i];
+        state.descriptorHeapsKnown = true;
+    });
 }
 
 void installCommandListHooks(ID3D12GraphicsCommandList* list,
@@ -475,15 +636,27 @@ void installCommandListHooks(ID3D12GraphicsCommandList* list,
     if (!list) return;
     void** vtable = *reinterpret_cast<void***>(list);
 
-    // ID3D12GraphicsCommandList inherits IUnknown, ID3D12Object,
-    // ID3D12DeviceChild and ID3D12CommandList. These inherited method
-    // positions are fixed by the Windows SDK interface declaration.
+    // ID3D12GraphicsCommandList vtable slots follow the Windows SDK interface
+    // order: Reset 10, ClearState 11, topology 20, viewports 21, scissors 22,
+    // blend 23, stencil 24, PSO 25, heaps 28 and graphics root signature 30.
     createHook(vtable[10], reinterpret_cast<void*>(&commandListResetDetour),
                reinterpret_cast<void**>(&gOriginalCommandListReset), L"ID3D12GraphicsCommandList::Reset");
     createHook(vtable[11], reinterpret_cast<void*>(&commandListClearStateDetour),
                reinterpret_cast<void**>(&gOriginalCommandListClearState), L"ID3D12GraphicsCommandList::ClearState");
+    createHook(vtable[20], reinterpret_cast<void*>(&setPrimitiveTopologyDetour),
+               reinterpret_cast<void**>(&gOriginalSetPrimitiveTopology), L"ID3D12GraphicsCommandList::IASetPrimitiveTopology");
+    createHook(vtable[21], reinterpret_cast<void*>(&setViewportsDetour),
+               reinterpret_cast<void**>(&gOriginalSetViewports), L"ID3D12GraphicsCommandList::RSSetViewports");
+    createHook(vtable[22], reinterpret_cast<void*>(&setScissorRectsDetour),
+               reinterpret_cast<void**>(&gOriginalSetScissorRects), L"ID3D12GraphicsCommandList::RSSetScissorRects");
+    createHook(vtable[23], reinterpret_cast<void*>(&setBlendFactorDetour),
+               reinterpret_cast<void**>(&gOriginalSetBlendFactor), L"ID3D12GraphicsCommandList::OMSetBlendFactor");
+    createHook(vtable[24], reinterpret_cast<void*>(&setStencilReferenceDetour),
+               reinterpret_cast<void**>(&gOriginalSetStencilReference), L"ID3D12GraphicsCommandList::OMSetStencilRef");
     createHook(vtable[25], reinterpret_cast<void*>(&setPipelineStateDetour),
                reinterpret_cast<void**>(&gOriginalSetPipelineState), L"ID3D12GraphicsCommandList::SetPipelineState");
+    createHook(vtable[28], reinterpret_cast<void*>(&setDescriptorHeapsDetour),
+               reinterpret_cast<void**>(&gOriginalSetDescriptorHeaps), L"ID3D12GraphicsCommandList::SetDescriptorHeaps");
     createHook(vtable[30], reinterpret_cast<void*>(&setGraphicsRootSignatureDetour),
                reinterpret_cast<void**>(&gOriginalSetGraphicsRootSignature), L"ID3D12GraphicsCommandList::SetGraphicsRootSignature");
 
