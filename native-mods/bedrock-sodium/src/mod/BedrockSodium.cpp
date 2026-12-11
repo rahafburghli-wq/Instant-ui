@@ -46,6 +46,7 @@ using ActorRenderBasicFn = void (*)(void*, void*, void*, bool);
 using ActorRenderCameraFn = void (*)(void*, void*, void*, const void*, const void*, const void*, bool);
 using ActorGetAabbFn = const void* (*)(const void*);
 using CameraIsAabbVisibleFn = bool (*)(const void*, const void*, bool);
+using CameraGetTypeFn = std::uint8_t (*)(const void*);
 
 constexpr std::string_view ModuleId = "bedrock_sodium.main";
 
@@ -119,6 +120,7 @@ void *gOriginalActorRenderBasic{};
 void *gOriginalActorRenderCamera{};
 void *gOriginalActorGetAabb{};
 void *gOriginalCameraIsAabbVisible{};
+void *gOriginalCameraGetType{};
 
 struct ProgramCache {
     EGLContext context{EGL_NO_CONTEXT};
