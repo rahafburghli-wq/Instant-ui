@@ -828,6 +828,10 @@ void onConfigChanged(std::string_view, std::string_view key,
         gVertexArrayBindCache.store(allowed && gVertexArrayBindCacheReady.load(std::memory_order_acquire), std::memory_order_relaxed);
         gFramebufferBindCache.store(allowed && gFramebufferBindCacheReady.load(std::memory_order_acquire), std::memory_order_relaxed);
         invalidateGlStateCaches();
+    } else if (key == "entity_frustum_culling") {
+        gEntityFrustumCullingEnabled.store(enabled, std::memory_order_release);
+    } else if (key == "chunk_material_cache") {
+        gChunkMaterialCacheEnabled.store(enabled, std::memory_order_release);
     } else if (key == "disable_vsync") {
         gManualVsyncOverride.store(true, std::memory_order_relaxed);
         gDisableVsync.store(enabled, std::memory_order_relaxed);
@@ -918,7 +922,7 @@ void refreshSettingsSchema() {
     schema.category("automatic", "Automatic optimization",
                     "Detects your Android device and selects a safe performance profile.")
           .category("graphics", "Graphics optimizations",
-                    "Controls redundant graphics-state calls. Entity visibility culling is not exposed by the current safe hooks.")
+                    "Controls renderer optimizations. Entity frustum culling and chunk material lookup caching activate only when the matching Bedrock symbols and hooks are available.")
           .category("hud", "HUD / UI optimizations",
                     "Shared GL state caching can reduce repeated state setup in HUD and menus as well as the rest of the renderer. It does not skip HUD widgets or redraws.")
           .defaultCategory("automatic");
@@ -1041,8 +1045,43 @@ void refreshSettingsSchema() {
     addInfoNode(schema, "hud_ui_optimization_scope", "hud", "HUD / UI optimization scope",
                 "This uses shared renderer-state caches, not a HUD-only hook. HUD and menu passes can benefit when they repeat the same GL states, but vanilla widget redraw frequency and draw count are unchanged. Automatic profiles enable supported caches on Balanced / Maximum FPS devices; Arke forces them off.");
 
-    addInfoNode(schema, "entity_culling_status", "graphics", "Entity / block-entity culling",
-                "Not enabled: the current safe hook set does not expose Bedrock's entity visibility list. Sodium+ will not hide entities or block entities through generic GL calls.");
+    pl::modmenu::ConfigNodeV2 entityCullNode;
+    entityCullNode.id = "entity_frustum_culling";
+    entityCullNode.key = "entity_frustum_culling";
+    entityCullNode.category = "graphics";
+    entityCullNode.title = "Entity frustum culling";
+    entityCullNode.description = gEntityCullingReady.load(std::memory_order_acquire)
+        ? "Skips entity draw calls outside Bedrock's active player-camera frustum. Shadow cameras and entity simulation are left unchanged."
+        : "Unavailable on this game binary: required native renderer symbols/hooks were not found. The toggle cannot enable an inactive hook.";
+    entityCullNode.type = pl::modmenu::ConfigControlTypeV2::Toggle;
+    entityCullNode.defaultValue = "true";
+    entityCullNode.currentValue =
+        (gEntityFrustumCullingEnabled.load(std::memory_order_relaxed) &&
+         gEntityCullingReady.load(std::memory_order_acquire)) ? "true" : "false";
+    entityCullNode.hasCurrentValue = true;
+    schema.node(std::move(entityCullNode));
+
+    pl::modmenu::ConfigNodeV2 chunkCacheNode;
+    chunkCacheNode.id = "chunk_material_cache";
+    chunkCacheNode.key = "chunk_material_cache";
+    chunkCacheNode.category = "graphics";
+    chunkCacheNode.title = "Chunk material lookup cache";
+    chunkCacheNode.description = gChunkMaterialCacheReady.load(std::memory_order_acquire)
+        ? "Caches repeated terrain material lookups for the current render frame; invalidated on every frame boundary."
+        : "Unavailable on this game binary: TerrainMaterialVariationManager::getMaterial was not exported or its hook failed.";
+    chunkCacheNode.type = pl::modmenu::ConfigControlTypeV2::Toggle;
+    chunkCacheNode.defaultValue = "true";
+    chunkCacheNode.currentValue =
+        (gChunkMaterialCacheEnabled.load(std::memory_order_relaxed) &&
+         gChunkMaterialCacheReady.load(std::memory_order_acquire)) ? "true" : "false";
+    chunkCacheNode.hasCurrentValue = true;
+    schema.node(std::move(chunkCacheNode));
+
+    addInfoNode(schema, "entity_culling_status", "graphics", "Render optimization status",
+        std::string("Entity frustum culling: ") +
+        (gEntityCullingReady.load(std::memory_order_acquire) ? "hook ready" : "unavailable") +
+        " | Chunk material cache: " +
+        (gChunkMaterialCacheReady.load(std::memory_order_acquire) ? "hook ready" : "unavailable"));
 
     addInfoNode(schema, "shader_compatibility", "graphics", "Shader-mod compatibility",
                 gArkeDetected.load(std::memory_order_relaxed)
@@ -1328,6 +1367,14 @@ bool BedrockSodiumMod::installHooks() {
             deleteFramebuffers, reinterpret_cast<void *>(&detail::deleteFramebuffersDetour),
             &detail::gOriginalDeleteFramebuffers);
     }
+    // Resolve against the already-loaded game image only. Never dlopen a second game instance.
+    if (!mMinecraftLibrary) {
+        mMinecraftLibrary = dlopen("libminecraftpe.so", RTLD_NOW | RTLD_NOLOAD);
+    }
+    detail::installBedrockRenderOptimizations(
+        *this, mMinecraftLibrary, mCameraRenderHook, mEntityRenderBasicHook,
+        mEntityRenderCameraHook, mChunkMaterialLookupHook);
+
     const bool contextHooksReady = mMakeCurrentHook.installed() && mDestroyContextHook.installed();
     const bool programCacheHooksReady = contextHooksReady && mUseProgramHook.installed() &&
         mDeleteProgramHook.installed() && mLinkProgramHook.installed();
@@ -1353,6 +1400,13 @@ bool BedrockSodiumMod::installHooks() {
 }
 
 void BedrockSodiumMod::removeHooks() {
+    mChunkMaterialLookupHook.reset();
+    mEntityRenderCameraHook.reset();
+    mEntityRenderBasicHook.reset();
+    mCameraRenderHook.reset();
+    detail::gEntityCullingReady.store(false, std::memory_order_release);
+    detail::gChunkMaterialCacheReady.store(false, std::memory_order_release);
+    detail::tActivePlayerCamera = nullptr;
     mSwapBuffersHook.reset();
     mSwapIntervalHook.reset();
     mMakeCurrentHook.reset();
@@ -1395,6 +1449,10 @@ void BedrockSodiumMod::removeHooks() {
 }
 
 void BedrockSodiumMod::closeGraphicsLibraries() {
+    if (mMinecraftLibrary) {
+        dlclose(mMinecraftLibrary);
+        mMinecraftLibrary = nullptr;
+    }
     if (mGlesFallbackLibrary) {
         dlclose(mGlesFallbackLibrary);
         mGlesFallbackLibrary = nullptr;
