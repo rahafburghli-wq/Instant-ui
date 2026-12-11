@@ -1,20 +1,105 @@
-name: Build Sodium+ LeviLamina Windows Client
+name: Build Sodium+ Android and Windows LeviLamina
 
 on:
   push:
     branches: [main]
     paths:
+      - "native-mods/bedrock-sodium/**"
       - "native-mods/bedrock-sodium-levilamina/**"
       - ".github/workflows/build-sodium-plus-levilamina.yml"
+      - ".github/workflows/build-bedrock-sodium.yml"
       - "lip.toml"
   workflow_dispatch:
 
 permissions:
   contents: write
 
+env:
+  ANDROID_PLATFORM: android-28
+  ANDROID_NDK_VERSION: 28.2.13676358
+  PRELOADER_COMMIT: cc08b40a31471d3e2dedb267f5f17b28da2b0604
+
 jobs:
+  build-android:
+    name: Build Android ARM64 LeviPack (Bedrock 1.26.70)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Sodium+ source
+        uses: actions/checkout@v4
+
+      - name: Checkout LeviLauncher Android preloader
+        uses: actions/checkout@v4
+        with:
+          repository: LiteLDev/preloader-android
+          ref: ${{ env.PRELOADER_COMMIT }}
+          path: native-mods/bedrock-sodium/third_party/preloader
+
+      - name: Set up Android command-line tools
+        uses: android-actions/setup-android@v4
+
+      - name: Install Android SDK packages
+        shell: bash
+        run: |
+          set -euo pipefail
+          sdkmanager "platform-tools" "platforms;android-28" "cmake;3.22.1" "ndk;28.2.13676358"
+          sudo apt-get update
+          sudo apt-get install -y ninja-build
+
+      - name: Configure Android ARM64 build
+        shell: bash
+        run: |
+          set -euo pipefail
+          export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/$ANDROID_NDK_VERSION"
+          cmake -S native-mods/bedrock-sodium -B build/bedrock-sodium-arm64 -G Ninja \
+            -DCMAKE_TOOLCHAIN_FILE="$ANDROID_NDK_HOME/build/cmake/android.toolchain.cmake" \
+            -DANDROID_ABI=arm64-v8a \
+            -DANDROID_PLATFORM="$ANDROID_PLATFORM" \
+            -DANDROID_STL=c++_shared \
+            -DPRELOADER_ANDROID_ROOT="$GITHUB_WORKSPACE/native-mods/bedrock-sodium/third_party/preloader" \
+            -DCMAKE_BUILD_TYPE=Release
+
+      - name: Build Android LeviPack
+        run: cmake --build build/bedrock-sodium-arm64 --target levi_package --parallel 2
+
+      - name: Verify Android library and LeviPack
+        shell: bash
+        run: |
+          set -euo pipefail
+          SO="build/bedrock-sodium-arm64/out/arm64-v8a/libbedrock_sodium.so"
+          PACK="build/bedrock-sodium-arm64/sodium-plus-2.1.1-arm64-v8a.levipack"
+          test -s "$SO"
+          test -s "$PACK"
+          readelf -h "$SO" | tee /tmp/sodium-plus-android-elf.txt
+          grep -q "Class:.*ELF64" /tmp/sodium-plus-android-elf.txt
+          grep -q "Machine:.*AArch64" /tmp/sodium-plus-android-elf.txt
+          unzip -t "$PACK"
+          python - "$PACK" <<'PY'
+          import json, sys, zipfile
+          pack = sys.argv[1]
+          with zipfile.ZipFile(pack) as archive:
+              names = {name for name in archive.namelist() if not name.endswith("/")}
+              assert names == {
+                  "bedrock_sodium/manifest.json",
+                  "bedrock_sodium/libbedrock_sodium.so",
+                  "bedrock_sodium/icon.png",
+              }, sorted(names)
+              manifest = json.loads(archive.read("bedrock_sodium/manifest.json"))
+              assert manifest["type"] == "preload-native"
+              assert manifest["name"] == "Sodium+"
+              assert manifest["version"] == "2.1.1", manifest["version"]
+              assert manifest["minecraft_versions"] == ["1.26.70*"]
+          PY
+
+      - name: Upload Android LeviPack
+        uses: actions/upload-artifact@v4
+        with:
+          name: sodium-plus-android-arm64-levipack
+          path: build/bedrock-sodium-arm64/sodium-plus-2.1.1-arm64-v8a.levipack
+          if-no-files-found: error
+          retention-days: 7
+
   build-windows:
-    name: Build LeviLamina 26.60.x client (Windows x64)
+    name: Build Windows x64 LeviLamina client (Bedrock 1.26.60.5)
     runs-on: windows-latest
     steps:
       - name: Checkout source
@@ -86,7 +171,7 @@ jobs:
           Compress-Archive -Path $packageDir -DestinationPath "dist/sodium-plus-2.1.1-windows-x64-levilamina.zip" -Force
           if (!(Test-Path "dist/sodium-plus-2.1.1-windows-x64-levilamina.zip")) { throw "ZIP package was not created." }
 
-      - name: Upload Windows package
+      - name: Upload Windows LeviLamina package
         uses: actions/upload-artifact@v4
         with:
           name: sodium-plus-windows-x64-levilamina
@@ -95,49 +180,57 @@ jobs:
           retention-days: 7
 
   publish:
-    name: Publish Sodium+ 2.1.1 LeviLamina release
-    needs: [build-windows]
+    name: Publish combined Sodium+ 2.1.1 release
+    needs: [build-android, build-windows]
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
+      - name: Download Android package
+        uses: actions/download-artifact@v4
+        with:
+          name: sodium-plus-android-arm64-levipack
+          path: dist/android
+
       - name: Download Windows package
         uses: actions/download-artifact@v4
         with:
           name: sodium-plus-windows-x64-levilamina
-          path: dist
+          path: dist/windows
 
-      - name: Add the Android ARM64 LeviPack from Sodium+ 2.1.0
+      - name: Verify both release assets are present
         shell: bash
         run: |
           set -euo pipefail
-          mkdir -p dist
-          curl --fail --location --retry 3 \
-            "https://github.com/rahafburghli-wq/Instant-ui/releases/download/v2.1.0/sodium-plus-2.1.0-arm64-v8a.levipack" \
-            --output dist/sodium-plus-2.1.0-arm64-v8a.levipack
-          echo "273f4e81be5b2089ba1b848a9008d25edd11a616f67345d9cbe250d2fd634355  dist/sodium-plus-2.1.0-arm64-v8a.levipack" | sha256sum --check
+          test -s dist/android/sodium-plus-2.1.1-arm64-v8a.levipack
+          test -s dist/windows/sodium-plus-2.1.1-windows-x64-levilamina.zip
+          unzip -t dist/android/sodium-plus-2.1.1-arm64-v8a.levipack
+          unzip -t dist/windows/sodium-plus-2.1.1-windows-x64-levilamina.zip
 
-      - name: Publish release
+      - name: Publish combined release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: v2.1.1
           target_commitish: ${{ github.sha }}
-          name: Sodium+ 2.1.1 — Windows LeviLamina
+          name: Sodium+ 2.1.1 - Android + Windows LeviLamina
           make_latest: true
           draft: false
           prerelease: false
           overwrite_files: true
           fail_on_unmatched_files: true
           files: |
-            dist/sodium-plus-2.1.1-windows-x64-levilamina.zip
-            dist/sodium-plus-2.1.0-arm64-v8a.levipack
+            dist/android/sodium-plus-2.1.1-arm64-v8a.levipack
+            dist/windows/sodium-plus-2.1.1-windows-x64-levilamina.zip
           body: |
-            ## Sodium+ 2.1.1 — Windows x64 LeviLamina client
+            ## Sodium+ 2.1.1 - combined platform release
 
-            - **Loader:** LeviLamina 26.60.x
-            - **Minecraft client:** 1.26.60.5
-            - **Package:** sodium-plus-2.1.1-windows-x64-levilamina.zip
+            - Android ARM64: LeviLauncher native preloader, Minecraft Bedrock 1.26.70; install sodium-plus-2.1.1-arm64-v8a.levipack.
+            - Windows x64: LeviLamina 26.60.x, Minecraft client 1.26.60.5; install the contents of sodium-plus-2.1.1-windows-x64-levilamina.zip in the LeviLamina mods directory.
 
-            This is a native LeviLamina client mod. It is separate from the older Windows LeviLauncher Preloader package and the Android ARM64 package.
+            Render optimizations:
+            - Entity frustum culling uses Bedrock's active player-camera bounds checks. Shadow-camera passes and entity simulation remain untouched.
+            - Chunk material lookup caching reduces repeated terrain material resolution within a frame.
+            - These are not asynchronous chunk meshing, a rewrite of Bedrock's chunk scheduler, wall/terrain occlusion culling, or block-entity culling.
+            - Android render hooks activate only when the matching native game symbols are exported and all required hooks install; otherwise they stay inactive.
 
-            Android ARM64 .levipack targets Bedrock 1.26.70 through LeviLauncher. Windows x64 LeviLamina targets LeviLamina 26.60.x and Minecraft 1.26.60.5; it is not claimed compatible with Bedrock 1.26.70.
+            The two platform packages target different Bedrock versions, as listed above. CI compilation and package validation are not a substitute for live in-game testing on each platform.
