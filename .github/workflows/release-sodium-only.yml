@@ -1,48 +1,77 @@
-name: Publish Sodium+ only (Bedrock 1.26.70)
+name: Build and publish Sodium+ only (Bedrock 1.26.70)
 
 on:
   push:
     branches: [main]
     paths:
+      - "native-mods/bedrock-sodium/**"
       - ".github/workflows/release-sodium-only.yml"
   workflow_dispatch:
 
 permissions:
   contents: write
-  actions: read
+
+env:
+  ANDROID_PLATFORM: android-28
+  ANDROID_NDK_VERSION: 28.2.13676358
+  PRELOADER_COMMIT: cc08b40a31471d3e2dedb267f5f17b28da2b0604
 
 jobs:
-  publish-sodium-only:
-    name: Publish one verified Sodium+ LeviPack
+  build-and-release:
+    name: Build and publish one ARM64 Sodium+ LeviPack
     runs-on: ubuntu-latest
     steps:
-      - name: Download the verified ARM64 Sodium+ build
-        uses: actions/download-artifact@v4
-        with:
-          name: Sodium-Plus-2.0.1-arm64-v8a
-          github-token: ${{ secrets.GITHUB_TOKEN }}
-          repository: ${{ github.repository }}
-          run-id: 48304480488
-          path: release-assets
+      - name: Checkout Sodium+ source
+        uses: actions/checkout@v4
 
-      - name: Verify that the release contains only Sodium+
+      - name: Checkout LeviLauncher Android preloader
+        uses: actions/checkout@v4
+        with:
+          repository: LiteLDev/preloader-android
+          ref: ${{ env.PRELOADER_COMMIT }}
+          path: native-mods/bedrock-sodium/third_party/preloader
+
+      - name: Set up Android command-line tools
+        uses: android-actions/setup-android@v4
+
+      - name: Install Android SDK packages
         shell: bash
         run: |
           set -euo pipefail
-          PACK="release-assets/sodium-plus-2.0.1-arm64-v8a.levipack"
-          test -s "$PACK"
-          FILE_COUNT="$(find release-assets -maxdepth 1 -type f | wc -l)"
-          test "$FILE_COUNT" -eq 1
-          unzip -t "$PACK"
-          mkdir -p /tmp/sodium-plus-check
-          unzip -q "$PACK" -d /tmp/sodium-plus-check
-          SO="/tmp/sodium-plus-check/bedrock_sodium/libbedrock_sodium.so"
+          sdkmanager "platform-tools" "platforms;android-28" "cmake;3.22.1" "ndk;28.2.13676358"
+          sudo apt-get update
+          sudo apt-get install -y ninja-build
+
+      - name: Configure ARM64 build
+        shell: bash
+        run: |
+          set -euo pipefail
+          export ANDROID_NDK_HOME="${ANDROID_HOME}/ndk/${ANDROID_NDK_VERSION}"
+          cmake -S native-mods/bedrock-sodium -B build/bedrock-sodium-arm64 -G Ninja \
+            -DCMAKE_TOOLCHAIN_FILE="${ANDROID_NDK_HOME}/build/cmake/android.toolchain.cmake" \
+            -DANDROID_ABI=arm64-v8a \
+            -DANDROID_PLATFORM="${ANDROID_PLATFORM}" \
+            -DANDROID_STL=c++_shared \
+            -DPRELOADER_ANDROID_ROOT="${GITHUB_WORKSPACE}/native-mods/bedrock-sodium/third_party/preloader" \
+            -DCMAKE_BUILD_TYPE=Release
+
+      - name: Build Sodium+ LeviPack
+        run: cmake --build build/bedrock-sodium-arm64 --target levi_package --parallel 2
+
+      - name: Verify only Sodium+ is inside the package
+        shell: bash
+        run: |
+          set -euo pipefail
+          SO="build/bedrock-sodium-arm64/out/arm64-v8a/libbedrock_sodium.so"
+          PACK="build/bedrock-sodium-arm64/sodium-plus-2.1.0-arm64-v8a.levipack"
           test -s "$SO"
+          test -s "$PACK"
           readelf -h "$SO" | tee /tmp/sodium-plus-elf.txt
           grep -q "Class:.*ELF64" /tmp/sodium-plus-elf.txt
           grep -q "Machine:.*AArch64" /tmp/sodium-plus-elf.txt
           readelf -Ws "$SO" > /tmp/sodium-plus-symbols.txt
           grep -q "PLGetModRegistration" /tmp/sodium-plus-symbols.txt
+          unzip -t "$PACK"
           python - "$PACK" <<'PY'
           import json, sys, zipfile
           path = sys.argv[1]
@@ -58,7 +87,7 @@ jobs:
               assert manifest["type"] == "preload-native"
               assert manifest["name"] == "Sodium+"
               assert manifest["icon"] == "icon.png"
-              assert manifest["version"] == "2.0.1", manifest["version"]
+              assert manifest["version"] == "2.1.0", manifest["version"]
               assert manifest["entry"] == "libbedrock_sodium.so"
               assert manifest["minecraft_versions"] == ["1.26.70*"]
           PY
@@ -66,23 +95,26 @@ jobs:
       - name: Publish the Sodium+-only release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: sodium-plus-2.0.1-bedrock-1.26.70-only
-          name: Sodium+ 2.0.1 — Bedrock 1.26.70 (Sodium+ only)
+          tag_name: sodium-plus-2.1.0-bedrock-1.26.70-only
+          name: Sodium+ 2.1.0 — Bedrock 1.26.70 (Sodium+ only)
           target_commitish: main
           draft: false
           prerelease: false
           make_latest: true
           overwrite_files: true
           files: |
-            release-assets/sodium-plus-2.0.1-arm64-v8a.levipack
+            build/bedrock-sodium-arm64/sodium-plus-2.1.0-arm64-v8a.levipack
           body: |
-            ## Sodium+ 2.0.1 for Minecraft Bedrock 1.26.70
+            ## Sodium+ 2.1.0 for Minecraft Bedrock 1.26.70
 
-            This is a standalone Sodium+ release. It contains exactly one downloadable file:
-            - sodium-plus-2.0.1-arm64-v8a.levipack (Android ARM64 / LeviLauncher)
+            This standalone release contains exactly one file: the Android ARM64 LeviPack.
 
-            No Instant UI resource pack, Instant Inventory mod, or other bundled downloads are included.
+            - FPS HUD now starts disabled; configurable 250–2000 ms refresh interval.
+            - Optional GL skip counters.
+            - Graphics master switch for skipping redundant GL state calls.
+            - Entity and block-entity culling are not claimed or enabled.
+            - Automatic Arke-folder detection disables redundant GL state caches for shader compatibility.
 
-            This keeps the v2.0.0 rollback feature set: device-aware FPS profile, editable manual settings, VSync control, FPS/frame-time HUD, and the original optional GL state caches. It does not add FrameGen, entity/block-entity render-distance sliders, terrain LOD/fog, or the later RAM/stutter/performance-hint experiments.
+            This preserves the existing Sodium+ Android optimization baseline. No Instant UI, Instant Inventory, or other downloads are bundled. Windows is not included; it requires a separate Windows x64 / LeviLamina / Direct3D 12 port.
 
-            The ARM64 library, native preloader entry point, LeviPack contents and Bedrock 1.26.70 manifest compatibility were verified before publication. Real-device behavior still needs to be tested.
+            ARM64 ELF, preloader registration symbol, LeviPack contents and Bedrock 1.26.70 manifest are validated by this workflow. Real-device behavior remains to be tested.
