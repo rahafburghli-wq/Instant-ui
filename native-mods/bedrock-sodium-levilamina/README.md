@@ -1,10 +1,10 @@
-# Sodium+ 2.1.5 — Windows LeviLamina client
+# Sodium+ 2.1.6 — Windows LeviLamina client
 
 Windows x64 client mod for LeviLamina 26.60.x, targeting Minecraft client 1.26.60.5. This is separate from the Android LeviLauncher Preloader and Windows LeviLauncher native-preloader builds. It is not a Bedrock 1.26.70 LeviLamina build.
 
 ## Features
 - D3D12 command-list state caching for repeated pipeline, root-signature, topology, viewport, scissor, blend, stencil and descriptor-heap calls.
-- Entity frustum culling hooks `LevelRendererCamera::render` and checks `getCameraType()` so only the Player-camera pass can skip actors. It uses each actor renderer's bounds and the active player camera's sphere culler; shadow-camera passes are excluded, and entity simulation is never skipped. The config setting is independent of hook readiness. When the FPS HUD's state-statistics option is enabled, it also displays the total number of actor draw calls actually skipped.
+- Entity frustum culling is optional and off by default; enable it for entity-heavy scenes when skipping off-screen actor draws is likely to outweigh the extra bounds checks. When enabled, it hooks `LevelRendererCamera::render` and checks `getCameraType()` so only the Player-camera pass can skip actors. It uses each actor renderer's bounds and the active player camera's sphere culler; shadow-camera passes are excluded, and entity simulation is never skipped. The config setting is independent of hook readiness. When the FPS HUD's state-statistics option is enabled, it also displays the total number of actor draw calls actually skipped.
 - Automatic Windows profile based on physical RAM and logical processor count.
 - Optional VSync change for the Maximum FPS profile unless manually overridden.
 - Optional click-through FPS/frame-time overlay, disabled by default.
@@ -22,7 +22,7 @@ hud_ui_manual_override=0
 optimize_hud_ui_state_calls=1
 vsync_manual_override=0
 disable_vsync=0
-entity_frustum_culling=1
+entity_frustum_culling=0
 hud_enabled=0
 hud_show_state_stats=0
 hud_refresh_ms=500
