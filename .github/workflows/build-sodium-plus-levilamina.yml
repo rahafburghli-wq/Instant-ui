@@ -229,8 +229,7 @@ jobs:
 
             Render optimizations:
             - Entity frustum culling uses Bedrock's active player-camera bounds checks. Shadow-camera passes and entity simulation remain untouched.
-            - Chunk material lookup caching reduces repeated terrain material resolution within a frame.
-            - These are not asynchronous chunk meshing, a rewrite of Bedrock's chunk scheduler, wall/terrain occlusion culling, or block-entity culling.
+            - Wall/terrain occlusion culling and block-entity culling are not included.
             - Android render hooks activate only when the matching native game symbols are exported and all required hooks install; otherwise they stay inactive.
 
             The two platform packages target different Bedrock versions, as listed above. CI compilation and package validation are not a substitute for live in-game testing on each platform.
