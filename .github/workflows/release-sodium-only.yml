@@ -1,11 +1,6 @@
 name: Build and publish Sodium+ only (Bedrock 1.26.70)
 
 on:
-  push:
-    branches: [main]
-    paths:
-      - "native-mods/bedrock-sodium/**"
-      - ".github/workflows/release-sodium-only.yml"
   workflow_dispatch:
 
 permissions:
