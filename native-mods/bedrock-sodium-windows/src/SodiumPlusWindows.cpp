@@ -4,7 +4,9 @@
 #include <MinHook.h>
 
 #include <algorithm>
+#include <array>
 #include <atomic>
+#include <cstring>
 #include <chrono>
 #include <cstdint>
 #include <cwctype>
@@ -31,19 +33,45 @@ std::atomic<bool> gRunning{true};
 std::atomic<bool> gDisableVsync{false};
 std::atomic<bool> gSkipPipelineState{false};
 std::atomic<bool> gSkipRootSignature{false};
+std::atomic<bool> gAutoOptimize{true};
+std::atomic<bool> gManualHudUiOverride{false};
+std::atomic<bool> gManualVsyncOverride{false};
 std::atomic<bool> gHudEnabled{false};
+std::atomic<bool> gHudShowStateStats{false};
 std::atomic<int> gHudRefreshMs{500};
 std::atomic<bool> gArkeDetected{false};
+std::atomic<std::uint64_t> gTotalPhysicalMemory{0};
+std::atomic<DWORD> gLogicalProcessorCount{0};
+enum class PerformanceTier { Unknown, Conservative, Balanced, High };
+std::atomic<PerformanceTier> gPerformanceTier{PerformanceTier::Unknown};
 
 std::mutex gLogMutex;
 std::mutex gHookMutex;
 std::shared_mutex gCommandStateMutex;
 
+constexpr UINT kMaxStateViewports = D3D12_VIEWPORT_AND_SCISSORRECT_OBJECT_COUNT_PER_PIPELINE;
+constexpr UINT kMaxDescriptorHeaps = D3D12_DESCRIPTOR_HEAP_TYPE_NUM_TYPES;
+
 struct CommandState {
     ID3D12PipelineState* pipelineState{};
     ID3D12RootSignature* graphicsRootSignature{};
+    D3D12_PRIMITIVE_TOPOLOGY primitiveTopology{};
+    std::array<D3D12_VIEWPORT, kMaxStateViewports> viewports{};
+    UINT viewportCount{};
+    std::array<D3D12_RECT, kMaxStateViewports> scissorRects{};
+    UINT scissorCount{};
+    std::array<FLOAT, 4> blendFactor{1.0f, 1.0f, 1.0f, 1.0f};
+    UINT stencilReference{};
+    std::array<ID3D12DescriptorHeap*, kMaxDescriptorHeaps> descriptorHeaps{};
+    UINT descriptorHeapCount{};
     bool pipelineKnown{};
     bool rootSignatureKnown{};
+    bool primitiveTopologyKnown{};
+    bool viewportsKnown{};
+    bool scissorRectsKnown{};
+    bool blendFactorKnown{};
+    bool stencilReferenceKnown{};
+    bool descriptorHeapsKnown{};
 };
 std::unordered_map<ID3D12GraphicsCommandList*, CommandState> gCommandStates;
 
@@ -63,6 +91,18 @@ using CommandListSetPipelineStateFn = void (STDMETHODCALLTYPE*)(
     ID3D12GraphicsCommandList*, ID3D12PipelineState*);
 using CommandListSetGraphicsRootSignatureFn = void (STDMETHODCALLTYPE*)(
     ID3D12GraphicsCommandList*, ID3D12RootSignature*);
+using CommandListSetPrimitiveTopologyFn = void (STDMETHODCALLTYPE*)(
+    ID3D12GraphicsCommandList*, D3D12_PRIMITIVE_TOPOLOGY);
+using CommandListSetViewportsFn = void (STDMETHODCALLTYPE*)(
+    ID3D12GraphicsCommandList*, UINT, const D3D12_VIEWPORT*);
+using CommandListSetScissorRectsFn = void (STDMETHODCALLTYPE*)(
+    ID3D12GraphicsCommandList*, UINT, const D3D12_RECT*);
+using CommandListSetBlendFactorFn = void (STDMETHODCALLTYPE*)(
+    ID3D12GraphicsCommandList*, const FLOAT*);
+using CommandListSetStencilReferenceFn = void (STDMETHODCALLTYPE*)(
+    ID3D12GraphicsCommandList*, UINT);
+using CommandListSetDescriptorHeapsFn = void (STDMETHODCALLTYPE*)(
+    ID3D12GraphicsCommandList*, UINT, ID3D12DescriptorHeap* const*);
 
 using FactoryCreateSwapChainFn = HRESULT (STDMETHODCALLTYPE*)(
     IDXGIFactory*, IUnknown*, DXGI_SWAP_CHAIN_DESC*, IDXGISwapChain**);
@@ -88,6 +128,12 @@ CommandListResetFn gOriginalCommandListReset{};
 CommandListClearStateFn gOriginalCommandListClearState{};
 CommandListSetPipelineStateFn gOriginalSetPipelineState{};
 CommandListSetGraphicsRootSignatureFn gOriginalSetGraphicsRootSignature{};
+CommandListSetPrimitiveTopologyFn gOriginalSetPrimitiveTopology{};
+CommandListSetViewportsFn gOriginalSetViewports{};
+CommandListSetScissorRectsFn gOriginalSetScissorRects{};
+CommandListSetBlendFactorFn gOriginalSetBlendFactor{};
+CommandListSetStencilReferenceFn gOriginalSetStencilReference{};
+CommandListSetDescriptorHeapsFn gOriginalSetDescriptorHeaps{};
 FactoryCreateSwapChainFn gOriginalCreateSwapChain{};
 FactoryCreateSwapChainForHwndFn gOriginalCreateSwapChainForHwnd{};
 FactoryCreateSwapChainForCoreWindowFn gOriginalCreateSwapChainForCoreWindow{};
@@ -104,6 +150,14 @@ std::atomic<std::int64_t> gFpsWindowStartNs{0};
 std::atomic<std::uint64_t> gFramesInWindow{0};
 std::atomic<double> gFramesPerSecond{0.0};
 std::atomic<double> gFrameTimeMs{0.0};
+std::atomic<std::uint64_t> gSkippedPipelineStateCalls{0};
+std::atomic<std::uint64_t> gSkippedRootSignatureCalls{0};
+std::atomic<std::uint64_t> gSkippedTopologyCalls{0};
+std::atomic<std::uint64_t> gSkippedViewportCalls{0};
+std::atomic<std::uint64_t> gSkippedScissorCalls{0};
+std::atomic<std::uint64_t> gSkippedBlendFactorCalls{0};
+std::atomic<std::uint64_t> gSkippedStencilCalls{0};
+std::atomic<std::uint64_t> gSkippedDescriptorHeapCalls{0};
 
 HWND gOverlayWindow = nullptr;
 std::mutex gHudTextMutex;
