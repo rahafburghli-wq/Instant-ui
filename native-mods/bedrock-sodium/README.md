@@ -1,6 +1,6 @@
 # Sodium+ 2.1.0 (ARM64 LeviPack)
 
-Native Bedrock/LeviLauncher performance mod with device-aware maximum-FPS profiles and editable manual settings.
+Native Bedrock/LeviLauncher performance mod with device-aware maximum-FPS profiles, editable manual settings, and optional render optimizations.
 
 This is inspired by the goals of Java Edition Sodium, not a byte-for-byte Java renderer port. It uses LeviLauncher's native preloader and EGL/OpenGL ES hooks.
 
