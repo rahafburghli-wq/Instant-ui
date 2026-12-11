@@ -1,0 +1,219 @@
+name: Publish Sodium+ for LeviMC (Android + Windows)
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "lip.toml"
+      - ".github/workflows/publish-sodium-plus-levimc.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  ANDROID_PLATFORM: android-28
+  ANDROID_NDK_VERSION: 28.2.13676358
+  PRELOADER_COMMIT: cc08b40a31471d3e2dedb267f5f17b28da2b0604
+
+jobs:
+  build-android:
+    name: Build Android ARM64 LeviMC asset
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Sodium+ source
+        uses: actions/checkout@v4
+
+      - name: Checkout LeviLauncher Android preloader
+        uses: actions/checkout@v4
+        with:
+          repository: LiteLDev/preloader-android
+          ref: ${{ env.PRELOADER_COMMIT }}
+          path: native-mods/bedrock-sodium/third_party/preloader
+
+      - name: Set up Android command-line tools
+        uses: android-actions/setup-android@v4
+
+      - name: Install Android SDK packages
+        shell: bash
+        run: |
+          set -euo pipefail
+          sdkmanager "platform-tools" "platforms;android-28" "cmake;3.22.1" "ndk;28.2.13676358"
+          sudo apt-get update
+          sudo apt-get install -y ninja-build
+
+      - name: Configure ARM64 build
+        shell: bash
+        run: |
+          set -euo pipefail
+          export ANDROID_NDK_HOME="${ANDROID_HOME}/ndk/${ANDROID_NDK_VERSION}"
+          cmake -S native-mods/bedrock-sodium -B build/bedrock-sodium-arm64 -G Ninja \
+            -DCMAKE_TOOLCHAIN_FILE="${ANDROID_NDK_HOME}/build/cmake/android.toolchain.cmake" \
+            -DANDROID_ABI=arm64-v8a \
+            -DANDROID_PLATFORM="${ANDROID_PLATFORM}" \
+            -DANDROID_STL=c++_shared \
+            -DPRELOADER_ANDROID_ROOT="${GITHUB_WORKSPACE}/native-mods/bedrock-sodium/third_party/preloader" \
+            -DCMAKE_BUILD_TYPE=Release
+
+      - name: Build Android LeviPack
+        run: cmake --build build/bedrock-sodium-arm64 --target levi_package --parallel 2
+
+      - name: Create and validate Android catalog package
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          cp build/bedrock-sodium-arm64/sodium-plus-2.1.0-arm64-v8a.levipack dist/
+          python - <<'PY'
+          import json
+          import re
+          import zipfile
+          from pathlib import Path
+
+          source = Path("build/bedrock-sodium-arm64/package/bedrock_sodium")
+          output = Path("dist/sodium-plus-2.1.0-android-arm64.mcmod")
+          manifest = json.loads((source / "manifest.json").read_text(encoding="utf-8"))
+          # lip uses this valid folder name as mods/<name>; retain the Android runtime id.
+          manifest["name"] = "bedrock_sodium"
+          manifest["display_name"] = "Sodium+"
+
+          with zipfile.ZipFile(output, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+              for path in sorted(source.rglob("*")):
+                  if not path.is_file():
+                      continue
+                  relative = path.relative_to(source).as_posix()
+                  if relative == "manifest.json":
+                      archive.writestr(relative, json.dumps(manifest, indent=2) + "\n")
+                  else:
+                      archive.write(path, relative)
+
+          with zipfile.ZipFile(output) as archive:
+              names = set(archive.namelist())
+              assert "manifest.json" in names, "Root manifest missing"
+              loaded = json.loads(archive.read("manifest.json"))
+              assert re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", loaded["name"])
+              assert loaded["type"] == "preload-native"
+              assert loaded["entry"] in names, "Android .so entry missing"
+              assert "icon.png" in names, "Android icon missing"
+          PY
+
+      - name: Upload Android packages
+        uses: actions/upload-artifact@v4
+        with:
+          name: sodium-plus-android-assets
+          path: dist/*
+          if-no-files-found: error
+          retention-days: 7
+
+  build-windows:
+    name: Build Windows GDK x64 LeviMC asset
+    runs-on: windows-latest
+    steps:
+      - name: Checkout Windows GDK source
+        uses: actions/checkout@v4
+        with:
+          repository: rahafburghli-wq/Instant-ui
+          ref: windows-gdk-port
+          path: windows-source
+
+      - name: Configure Windows x64
+        run: cmake -S windows-source/native-mods/bedrock-sodium-windows -B build/sodium-windows -A x64
+
+      - name: Build Windows mod and package
+        run: |
+          cmake --build build/sodium-windows --config Release --parallel
+          cmake --build build/sodium-windows --config Release --target mcmod_package
+
+      - name: Verify DLL architecture and create catalog package
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $dll = "build/sodium-windows/Release/sodium-plus.dll"
+          if (!(Test-Path $dll)) { throw "Windows DLL was not produced." }
+
+          $stream = [System.IO.File]::OpenRead($dll)
+          try {
+            $reader = [System.IO.BinaryReader]::new($stream)
+            $stream.Position = 0x3c
+            $peOffset = $reader.ReadInt32()
+            $stream.Position = $peOffset
+            if ($reader.ReadUInt32() -ne 0x00004550) { throw "Invalid PE signature." }
+            if ($reader.ReadUInt16() -ne 0x8664) { throw "DLL is not x64." }
+          } finally {
+            $stream.Dispose()
+          }
+
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          $builtPackage = "build/sodium-windows/sodium-plus-2.1.0-windows-x64.mcmod"
+          if (!(Test-Path $builtPackage)) { throw "Windows .mcmod package was not produced." }
+          Copy-Item $builtPackage "dist/sodium-plus-2.1.0-windows-x64.mcmod" -Force
+
+          $stage = "build/sodium-windows/lip-package"
+          New-Item -ItemType Directory -Force -Path $stage | Out-Null
+          Copy-Item $dll (Join-Path $stage "sodium-plus.dll") -Force
+          $manifest = [ordered]@{
+            name = "SodiumPlus"
+            display_name = "Sodium+"
+            entry = "sodium-plus.dll"
+            version = "2.1.0"
+            type = "preload-native"
+            author = "Instant UI Project"
+            minecraft_versions = @("1.26.70*")
+          }
+          $manifest | ConvertTo-Json -Depth 5 | Set-Content -Path (Join-Path $stage "manifest.json") -Encoding utf8
+          Compress-Archive -Path "$stage\*" -DestinationPath "dist/sodium-plus-2.1.0-windows-x64-lip.mcmod" -Force
+
+          $check = Get-Content (Join-Path $stage "manifest.json") -Raw | ConvertFrom-Json
+          if ($check.name -notmatch '^[A-Za-z0-9][A-Za-z0-9._-]*$') { throw "Invalid lip mod name." }
+          if ($check.type -ne "preload-native") { throw "Wrong loader type." }
+          if (!(Test-Path (Join-Path $stage $check.entry))) { throw "Manifest entry DLL is missing." }
+
+      - name: Upload Windows packages
+        uses: actions/upload-artifact@v4
+        with:
+          name: sodium-plus-windows-assets
+          path: dist/*
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    name: Publish SemVer release for LeviMC
+    needs: [build-android, build-windows]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download platform packages
+        uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Publish v2.1.0 and attach both native builds
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v2.1.0
+          target_commitish: ${{ github.sha }}
+          name: Sodium+ 2.1.0 — LeviMC Catalog
+          make_latest: true
+          draft: false
+          prerelease: false
+          overwrite_files: true
+          fail_on_unmatched_files: true
+          files: |
+            dist/sodium-plus-2.1.0-arm64-v8a.levipack
+            dist/sodium-plus-2.1.0-android-arm64.mcmod
+            dist/sodium-plus-2.1.0-windows-x64.mcmod
+            dist/sodium-plus-2.1.0-windows-x64-lip.mcmod
+          body: |
+            ## Sodium+ 2.1.0 — Minecraft Bedrock 1.26.70
+
+            This release provides both LeviLauncher client builds:
+            - **Android ARM64:** native Preloader build (.levipack) and LeviMC catalog package (.mcmod).
+            - **Windows GDK x64:** native-loader build (.mcmod) and LeviMC catalog package (.mcmod).
+
+            The catalog packages are platform-specific. Android installs the bedrock_sodium runtime folder; Windows installs the SodiumPlus native-loader folder. Neither package declares a LeviLamina dependency because both are built for LeviLauncher's native preloader, not the LeviLamina loader.
+
+            **Feature limits:** The HUD/UI setting caches redundant graphics-state setup; it does not skip vanilla HUD widgets, reduce HUD redraw frequency, or implement entity/block-entity visibility culling. Android and Windows use separate platform-specific rendering APIs.
+
+            CI validates both native architectures and package manifests. Real in-game runtime testing on Android and Windows GDK is still required.
