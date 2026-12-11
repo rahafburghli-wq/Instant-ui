@@ -31,4 +31,4 @@ This is a native Bedrock optimization layer inspired by Sodium, not the Java Edi
 
 The FPS HUD now starts off, has a configurable 250–2000 ms refresh interval, and its GL counters are optional. The graphics master switch controls redundant GL state-call culling only; it does not cull entities or block entities. When an `mods/arke` directory is detected, Sodium+ automatically keeps its GL state caches disabled.
 
-The current ARM64 build is Android-only. A native Windows x64 port requires separate LeviLamina and Direct3D 12 rendering integration; a Windows DLL is not interchangeable with this Android library.
+Sodium+ has two separate LeviLauncher native-preloader builds: Android ARM64 (`.levipack`) using EGL/OpenGL ES, and Windows GDK x64 (`.mcmod`) using Direct3D 12. They are separate platform implementations and neither declares a LeviLamina dependency. The LeviMC catalog metadata in `lip.toml` exposes `android-arm64` and `win-x64` client variants with dedicated package archives. A versioned catalog release is produced by `.github/workflows/publish-sodium-plus-levimc.yml`.
