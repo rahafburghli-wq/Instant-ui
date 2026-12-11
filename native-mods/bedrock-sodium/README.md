@@ -1,4 +1,4 @@
-# Sodium+ 2.0.1 (ARM64 LeviPack)
+# Sodium+ 2.1.0 (ARM64 LeviPack)
 
 Native Bedrock/LeviLauncher performance mod with device-aware maximum-FPS profiles and editable manual settings.
 
@@ -54,15 +54,27 @@ No fixed memory offsets, server packet hooks, movement edits or gameplay automat
 - LeviLauncher Android native preloader
 - Android NDK 28.2.13676358 (r28c)
 
-GitHub Actions builds sodium-plus-2.0.1-arm64-v8a.levipack.
+GitHub Actions builds sodium-plus-2.1.0-arm64-v8a.levipack.
 
 ## Install and test
 
 1. Remove older Sodium+ versions from LeviLauncher.
-2. Import sodium-plus-2.0.1-arm64-v8a.levipack.
+2. Import sodium-plus-2.1.0-arm64-v8a.levipack.
 3. Enable Sodium+ and check the detected tier in its Automatic optimization category.
 4. Test identical world and render settings before/after; compare average FPS and frame-time, not only peak FPS.
 5. If texture issues appear, disable Skip redundant GL texture binds; if program/shader issues appear, disable Skip redundant GL program binds.
 6. Turn off the FPS HUD after testing to shave off its small overlay/sampling work.
 
 Real-device behavior still needs to be tested on your phone.
+
+
+## Graphics and HUD options (2.1.0)
+
+- The FPS/frame-time HUD is off by default. Enable it in the HUD optimizations category when needed.
+- The HUD refresh interval can be adjusted from 250 to 2000 ms. Higher values reduce overlay refresh work.
+- GL skip counters are optional and off by default.
+- Graphics optimizations include a master "Cull redundant GL state calls" switch for duplicate GL program, texture, array-buffer, vertex-array and framebuffer state calls. This is driver/state-call optimization, not entity culling.
+- Entity and block-entity visibility culling is not enabled: this build has no verified safe visibility-list hook.
+- If an `mods/arke` directory is present beside Sodium+ in the mods directory, Sodium+ disables all redundant GL state-call caches to reduce shader-renderer conflicts. The guard is automatic; manual cache switches cannot override it.
+
+The Android source uses EGL/OpenGL ES and the Android preloader. This artifact is not a Windows build. A Windows version needs a separate x64 LeviLamina/Direct3D 12 implementation and must be validated independently.
