@@ -4,13 +4,15 @@ Windows x64 client mod for LeviLamina 26.60.x, targeting Minecraft client 1.26.6
 
 ## Features
 - D3D12 command-list state caching for repeated pipeline, root-signature, topology, viewport, scissor, blend, stencil and descriptor-heap calls.
+- Entity frustum culling using the active player camera's AABB visibility test; shadow-camera passes are excluded, and entity simulation is never skipped.
+- A thread-local, per-render-frame cache for repeated terrain material lookups (`TerrainMaterialVariationManager::getMaterial`), invalidated when the frame boundary advances or the material table changes.
 - Automatic Windows profile based on physical RAM and logical processor count.
 - Optional VSync change for the Maximum FPS profile unless manually overridden.
 - Optional click-through FPS/frame-time overlay, disabled by default.
 - Optional cumulative redundant D3D12 state-call counters.
 - Arke detection disables state caching as a compatibility precaution.
 
-The HUD/UI option only caches redundant graphics-state setup. It does not cull vanilla HUD widgets, reduce vanilla HUD redraw frequency, or implement entity/block-entity visibility culling.
+The HUD/UI option only caches redundant graphics-state setup. It does not cull vanilla HUD widgets or reduce vanilla HUD redraw frequency. Entity culling is frustum-only; wall/terrain occlusion culling and block-entity culling are not included.
 
 ## Configuration
 The mod creates `config.ini` in its LeviLamina mod config directory and rereads it approximately once per second:
@@ -21,6 +23,8 @@ hud_ui_manual_override=0
 optimize_hud_ui_state_calls=1
 vsync_manual_override=0
 disable_vsync=0
+entity_frustum_culling=1
+chunk_material_cache=1
 hud_enabled=0
 hud_show_state_stats=0
 hud_refresh_ms=500
