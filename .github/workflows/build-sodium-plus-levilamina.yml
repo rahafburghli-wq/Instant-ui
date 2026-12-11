@@ -160,6 +160,7 @@ jobs:
 
           $manifest = Get-Content $manifestPath -Raw | ConvertFrom-Json
           if ($manifest.type -ne "native") { throw "Expected LeviLamina native manifest." }
+          if ($manifest.version -ne "2.1.4") { throw "Expected Sodium+ 2.1.4 manifest version; got $($manifest.version)." }
           if (!$manifest.entry) { throw "Manifest has no native entry." }
           $entryPath = Join-Path $packageDir $manifest.entry
           if (!(Test-Path $entryPath)) { throw "Native entry DLL missing: $entryPath" }
