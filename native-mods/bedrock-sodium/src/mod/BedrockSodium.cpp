@@ -19,6 +19,7 @@
 
 #include <pl/ModMenu.hpp>
 #include <pl/memory/Hook.hpp>
+#include <pl/memory/Vtable.hpp>
 
 namespace bedrock_sodium {
 namespace detail {
@@ -266,9 +267,18 @@ void installBedrockRenderOptimizations(BedrockSodiumMod& mod,
                                        pl::memory::HookHandle& cameraHook,
                                        pl::memory::HookHandle& basicActorHook,
                                        pl::memory::HookHandle& cameraActorHook) {
-    const auto cameraRender = findGameSymbol(
+    auto cameraRender = findGameSymbol(
         gameLibrary,
         "_ZN19LevelRendererPlayer6renderER22BaseActorRenderContextRK16ViewRenderObjectR15IClientInstance");
+    if (!cameraRender) {
+        // LevelRendererPlayer overrides the virtual render() method at slot 24
+        // in its primary vtable (counting the two destructor entries). This
+        // keeps the player-camera hook working even when the method symbol is
+        // not exported in libminecraftpe.so.
+        const auto playerRender = pl::memory::resolveVtableFunction(
+            "19LevelRendererPlayer", 24, "libminecraftpe.so");
+        cameraRender = reinterpret_cast<void*>(playerRender);
+    }
     const auto actorRenderBasic = findGameSymbol(
         gameLibrary, "_ZN21ActorRenderDispatcher6renderER22BaseActorRenderContextR5Actorb");
     const auto actorRenderCamera = findGameSymbol(
