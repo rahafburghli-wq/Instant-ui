@@ -7,7 +7,7 @@ SodiumPlusMod& SodiumPlusMod::getInstance() {
     return instance;
 }
 bool SodiumPlusMod::load() {
-    getSelf().getLogger().info("Sodium+ 2.1.5 loading for LeviLamina client.");
+    getSelf().getLogger().info("Sodium+ 2.1.6 loading for LeviLamina client.");
     return true;
 }
 bool SodiumPlusMod::enable() {
