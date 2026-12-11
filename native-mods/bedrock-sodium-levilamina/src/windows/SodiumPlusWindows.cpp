@@ -466,7 +466,7 @@ bool commandStateIsThreadLocal(const CommandStateEntry& entry) {
 
 template <typename Predicate>
 bool commandStateMatches(ID3D12GraphicsCommandList* list, Predicate&& predicate) {
-    auto* entry = getCommandStateEntry(list);
+    auto entry = getCommandStateEntry(list);
     if (!entry) return false;
     if (commandStateIsThreadLocal(*entry)) return predicate(entry->state);
     std::shared_lock stateLock(entry->stateMutex);
@@ -475,7 +475,7 @@ bool commandStateMatches(ID3D12GraphicsCommandList* list, Predicate&& predicate)
 
 template <typename Mutator>
 void updateCommandState(ID3D12GraphicsCommandList* list, Mutator&& mutator) {
-    auto* entry = getCommandStateEntry(list);
+    auto entry = getCommandStateEntry(list);
     if (!entry) return;
     if (commandStateIsThreadLocal(*entry)) {
         mutator(entry->state);
