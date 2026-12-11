@@ -15,7 +15,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   build-windows-x64:
@@ -59,6 +59,37 @@ jobs:
           if ($manifest.type -ne "preload-native") { throw "Wrong Windows loader type." }
           if ($manifest.entry -ne "sodium-plus.dll") { throw "Wrong DLL entry." }
           if (!(Test-Path (Join-Path $temp $manifest.entry))) { throw "Manifest entry DLL is missing." }
+
+
+      - name: Attach Windows GDK package to Sodium+ 2.1.0 release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: sodium-plus-2.1.0-bedrock-1.26.70-only
+        run: |
+          $package = "build/sodium-windows/sodium-plus-2.1.0-windows-x64.mcmod"
+          if (!(Test-Path $package)) { throw "Windows .mcmod package is missing." }
+
+          gh release upload $env:RELEASE_TAG $package --clobber --repo $env:GITHUB_REPOSITORY
+          if ($LASTEXITCODE -ne 0) { throw "Could not attach Windows package to the existing release." }
+
+          $notes = @'
+          ## Sodium+ 2.1.0 for Minecraft Bedrock 1.26.70
+
+          This release contains separate platform packages:
+          - **Android ARM64:** `sodium-plus-2.1.0-arm64-v8a.levipack`
+          - **Windows GDK x64:** `sodium-plus-2.1.0-windows-x64.mcmod`
+
+          The Windows port includes optional FPS/frame-time HUD, optional VSync override, and opt-in experimental D3D12 graphics-state call culling. It does **not** implement entity or block-entity visibility culling. Arke detection disables D3D12 state-call suppression as a compatibility mitigation.
+
+          Windows settings currently use `config.ini` beside the DLL. HUD and state-call culling default to off. Windows CI verifies the x64 DLL and package structure; the Windows mod still needs testing in a real Minecraft GDK instance.
+
+          The Android package is unchanged. This release does not include Instant UI or Instant Inventory.
+          '@
+          $notesPath = Join-Path $env:RUNNER_TEMP "sodium-plus-release-notes.md"
+          Set-Content -Path $notesPath -Value $notes -Encoding utf8
+          gh release edit $env:RELEASE_TAG --notes-file $notesPath --repo $env:GITHUB_REPOSITORY
+          if ($LASTEXITCODE -ne 0) { throw "Windows package uploaded, but release notes could not be updated." }
 
       - name: Upload Windows GDK package
         uses: actions/upload-artifact@v4
