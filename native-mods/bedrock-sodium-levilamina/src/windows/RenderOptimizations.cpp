@@ -27,13 +27,33 @@ using ActorRenderCamera = void (ActorRenderDispatcher::*)(
 
 std::atomic<bool> gEntityFrustumCullingEnabled{true};
 std::atomic<std::uint64_t> gEntityCulledDrawCalls{0};
+thread_local std::uint64_t tEntityCulledDrawCallsThisPass{};
 thread_local LevelRendererCamera* tActivePlayerCamera = nullptr;
 
 struct CameraScope {
     LevelRendererCamera* previous;
+    std::uint64_t previousCulledCount;
+    bool flushCulledCount;
+
     explicit CameraScope(LevelRendererCamera* current) noexcept
-        : previous(std::exchange(tActivePlayerCamera, current)) {}
-    ~CameraScope() { tActivePlayerCamera = previous; }
+        : previous(tActivePlayerCamera),
+          previousCulledCount(tEntityCulledDrawCallsThisPass),
+          flushCulledCount(current != nullptr && previous == nullptr) {
+        if (flushCulledCount) tEntityCulledDrawCallsThisPass = 0;
+        tActivePlayerCamera = current;
+    }
+
+    ~CameraScope() {
+        // Aggregate the diagnostic counter once per player-camera pass.
+        if (flushCulledCount) {
+            const auto culled = tEntityCulledDrawCallsThisPass;
+            if (culled != 0) {
+                gEntityCulledDrawCalls.fetch_add(culled, std::memory_order_relaxed);
+            }
+        }
+        tEntityCulledDrawCallsThisPass = previousCulledCount;
+        tActivePlayerCamera = previous;
+    }
 };
 
 bool shouldSkipActor(ActorRenderDispatcher& dispatcher,
@@ -63,7 +83,7 @@ bool shouldSkipActor(ActorRenderDispatcher& dispatcher,
         halfExtent.z * halfExtent.z);
 
     if (camera->cullerIsVisible(bounds.center(), radius)) return false;
-    gEntityCulledDrawCalls.fetch_add(1, std::memory_order_relaxed);
+    ++tEntityCulledDrawCallsThisPass;
     return true;
 }
 
