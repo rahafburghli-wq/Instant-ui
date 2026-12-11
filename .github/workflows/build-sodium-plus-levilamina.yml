@@ -1,0 +1,131 @@
+name: Build Sodium+ LeviLamina Windows Client
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "native-mods/bedrock-sodium-levilamina/**"
+      - ".github/workflows/build-sodium-plus-levilamina.yml"
+      - "lip.toml"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    name: Build LeviLamina 26.60.x client (Windows x64)
+    runs-on: windows-latest
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+
+      - name: Set up XMake
+        uses: xmake-io/github-action-setup-xmake@v1
+
+      - name: Cache XMake packages
+        uses: actions/cache@v4
+        with:
+          path: ~/AppData/Local/.xmake
+          key: xmake-${{ runner.os }}-${{ hashFiles('native-mods/bedrock-sodium-levilamina/xmake.lua') }}
+          restore-keys: |
+            xmake-${{ runner.os }}-
+
+      - name: Set up LLVM
+        uses: ZhongRuoyu/setup-llvm@v0
+        with:
+          llvm-version: 22
+
+      - name: Update XMake repositories
+        run: xmake repo -u
+
+      - name: Build LeviLamina client mod
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          Push-Location "native-mods/bedrock-sodium-levilamina"
+          try {
+            xmake f -a x64 -m release -p windows --target_type=client -y
+            if ($LASTEXITCODE -ne 0) { throw "XMake configuration failed." }
+            xmake -w -y
+            if ($LASTEXITCODE -ne 0) { throw "Sodium+ LeviLamina client build failed." }
+          } finally {
+            Pop-Location
+          }
+
+      - name: Validate and package LeviLamina mod
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $packageDir = "native-mods/bedrock-sodium-levilamina/bin/sodium-plus"
+          $manifestPath = Join-Path $packageDir "manifest.json"
+          if (!(Test-Path $manifestPath)) {
+            Get-ChildItem "native-mods/bedrock-sodium-levilamina/bin" -Recurse -ErrorAction SilentlyContinue | Select-Object FullName
+            throw "XMake modpacker output manifest was not found at $manifestPath."
+          }
+
+          $manifest = Get-Content $manifestPath -Raw | ConvertFrom-Json
+          if ($manifest.type -ne "native") { throw "Expected LeviLamina native manifest." }
+          if (!$manifest.entry) { throw "Manifest has no native entry." }
+          $entryPath = Join-Path $packageDir $manifest.entry
+          if (!(Test-Path $entryPath)) { throw "Native entry DLL missing: $entryPath" }
+
+          $stream = [System.IO.File]::OpenRead($entryPath)
+          try {
+            $reader = [System.IO.BinaryReader]::new($stream)
+            $stream.Position = 0x3c
+            $peOffset = $reader.ReadInt32()
+            $stream.Position = $peOffset
+            if ($reader.ReadUInt32() -ne 0x00004550) { throw "Invalid PE signature." }
+            if ($reader.ReadUInt16() -ne 0x8664) { throw "LeviLamina mod DLL is not Windows x64." }
+          } finally {
+            $stream.Dispose()
+          }
+
+          New-Item -ItemType Directory -Force -Path "dist" | Out-Null
+          Compress-Archive -Path $packageDir -DestinationPath "dist/sodium-plus-2.1.1-windows-x64-levilamina.zip" -Force
+          if (!(Test-Path "dist/sodium-plus-2.1.1-windows-x64-levilamina.zip")) { throw "ZIP package was not created." }
+
+      - name: Upload Windows package
+        uses: actions/upload-artifact@v4
+        with:
+          name: sodium-plus-windows-x64-levilamina
+          path: dist/sodium-plus-2.1.1-windows-x64-levilamina.zip
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    name: Publish Sodium+ 2.1.1 LeviLamina release
+    needs: [build-windows]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download Windows package
+        uses: actions/download-artifact@v4
+        with:
+          name: sodium-plus-windows-x64-levilamina
+          path: dist
+
+      - name: Publish release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v2.1.1
+          target_commitish: ${{ github.sha }}
+          name: Sodium+ 2.1.1 — Windows LeviLamina
+          make_latest: true
+          draft: false
+          prerelease: false
+          overwrite_files: true
+          fail_on_unmatched_files: true
+          files: dist/sodium-plus-2.1.1-windows-x64-levilamina.zip
+          body: |
+            ## Sodium+ 2.1.1 — Windows x64 LeviLamina client
+
+            - **Loader:** LeviLamina 26.60.x
+            - **Minecraft client:** 1.26.60.5
+            - **Package:** sodium-plus-2.1.1-windows-x64-levilamina.zip
+
+            This is a native LeviLamina client mod. It is separate from the older Windows LeviLauncher Preloader package and the Android ARM64 package.
+
+            The Android ARM64 LeviLauncher package remains available from Sodium+ 2.1.0. Bedrock 1.26.70 is not claimed as supported by the current LeviLamina 26.60.x release.
