@@ -412,14 +412,14 @@ bool createHook(void* target, void* detour, void** original, const wchar_t* labe
     return true;
 }
 
-CommandStateEntry* getCommandStateEntry(ID3D12GraphicsCommandList* list) {
-    if (!list) return nullptr;
+std::shared_ptr<CommandStateEntry> getCommandStateEntry(ID3D12GraphicsCommandList* list) {
+    if (!list) return {};
 
-    // The TLS map keeps a shared owner so entries remain valid while a hook is
-    // executing, even if Sodium+ is disabled and the global map is cleared.
+    // TLS weak references avoid global-map locking on the common path without
+    // retaining command-list state after the mod is stopped.
     thread_local std::uint64_t cacheGeneration = 0;
     thread_local std::unordered_map<
-        ID3D12GraphicsCommandList*, std::shared_ptr<CommandStateEntry>> localEntries;
+        ID3D12GraphicsCommandList*, std::weak_ptr<CommandStateEntry>> localEntries;
 
     const std::uint64_t generation =
         gCommandStateGeneration.load(std::memory_order_acquire);
@@ -428,9 +428,9 @@ CommandStateEntry* getCommandStateEntry(ID3D12GraphicsCommandList* list) {
         cacheGeneration = generation;
     }
 
-    auto local = localEntries.find(list);
-    if (local == localEntries.end()) {
-        std::shared_ptr<CommandStateEntry> entry;
+    auto& local = localEntries[list];
+    std::shared_ptr<CommandStateEntry> entry = local.lock();
+    if (!entry) {
         {
             std::shared_lock mapLock(gCommandStateMapMutex);
             const auto found = gCommandStates.find(list);
@@ -442,10 +442,9 @@ CommandStateEntry* getCommandStateEntry(ID3D12GraphicsCommandList* list) {
             if (!stored) stored = std::make_shared<CommandStateEntry>();
             entry = stored;
         }
-        local = localEntries.emplace(list, std::move(entry)).first;
+        local = entry;
     }
 
-    auto* entry = local->second.get();
     const DWORD currentThread = GetCurrentThreadId();
     DWORD ownerThread = entry->ownerThreadId.load(std::memory_order_relaxed);
     if (ownerThread == 0) {
