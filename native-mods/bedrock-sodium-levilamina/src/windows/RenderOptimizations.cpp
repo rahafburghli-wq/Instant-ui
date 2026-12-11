@@ -19,6 +19,7 @@
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <cmath>
 #include <string>
 #include <utility>
 
@@ -60,7 +61,12 @@ bool shouldSkipActor(ActorRenderDispatcher& dispatcher,
     if (!renderer) return false;
 
     const AABB renderBounds = renderer->getRenderBounds(actor);
-    return !camera->isAABBVisible(renderBounds, true);
+    const Vec3 halfExtent = (renderBounds.max - renderBounds.min) * 0.5f;
+    const float radius = std::sqrt(
+        halfExtent.x * halfExtent.x +
+        halfExtent.y * halfExtent.y +
+        halfExtent.z * halfExtent.z);
+    return !camera->cullerIsVisible(renderBounds.center(), radius);
 }
 
 void invalidateMaterialLookupCaches() noexcept {
