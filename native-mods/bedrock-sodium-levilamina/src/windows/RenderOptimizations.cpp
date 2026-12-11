@@ -136,6 +136,10 @@ void SodiumPlusRenderOptimizationsSetSettings(bool entityFrustumCulling) {
     gEntityFrustumCullingEnabled.store(entityFrustumCulling, std::memory_order_release);
 }
 
+std::uint64_t SodiumPlusRenderOptimizationsGetCulledDrawCount() {
+    return gEntityCulledDrawCalls.load(std::memory_order_relaxed);
+}
+
 bool SodiumPlusRenderOptimizationsStart() {
     // Associate actor draws with the active player camera. Shadow cameras are excluded.
     gCameraHookInstalled = SodiumPlusPlayerCameraRenderHook::hook() == 0;
