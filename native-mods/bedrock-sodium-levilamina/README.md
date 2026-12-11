@@ -4,7 +4,7 @@ Windows x64 client mod for LeviLamina 26.60.x, targeting Minecraft client 1.26.6
 
 ## Features
 - D3D12 command-list state caching for repeated pipeline, root-signature, topology, viewport, scissor, blend, stencil and descriptor-heap calls.
-- Entity frustum culling using the active player camera's AABB visibility test; shadow-camera passes are excluded, and entity simulation is never skipped.
+- Entity frustum culling using each actor renderer's bounds and the active player camera's sphere culler; shadow-camera passes are excluded, and entity simulation is never skipped.
 - A thread-local, per-render-frame cache for repeated terrain material lookups (`TerrainMaterialVariationManager::getMaterial`), invalidated when the frame boundary advances or the material table changes.
 - Automatic Windows profile based on physical RAM and logical processor count.
 - Optional VSync change for the Maximum FPS profile unless manually overridden.
