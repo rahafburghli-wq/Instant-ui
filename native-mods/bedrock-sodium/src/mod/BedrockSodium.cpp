@@ -958,7 +958,7 @@ void refreshSettingsSchema() {
     schema.category("automatic", "Automatic optimization",
                     "Detects your Android device and selects a safe performance profile.")
           .category("graphics", "Graphics optimizations",
-                    "Controls optional entity frustum culling. It activates only when all required Bedrock renderer symbols and hooks are available.")
+                    "Entity culling is off by default to prioritize FPS. Enable it only when useful and restart Minecraft so its actor-render hooks can be installed.")
           .category("hud", "HUD / UI optimizations",
                     "Shared GL state caching can reduce repeated state setup in HUD and menus as well as the rest of the renderer. It does not skip HUD widgets or redraws.")
           .defaultCategory("automatic");
@@ -1087,7 +1087,7 @@ void refreshSettingsSchema() {
     entityCullNode.category = "graphics";
     entityCullNode.title = "Entity frustum culling";
     entityCullNode.description = gEntityCullingReady.load(std::memory_order_acquire)
-        ? "Optional CPU-side AABB/frustum checks skip off-screen entity draws. Off by default because the checks can cost more CPU than they save on some phones; enable only when it improves your frame time."
+        ? "Optional CPU-side AABB/frustum checks skip off-screen entity draws. Off by default; enable and restart Minecraft to install the render hooks. The checks can cost more CPU than they save on some phones, so enable only when they improve your frame time."
         : "Unavailable on this game binary: required native renderer symbols/hooks were not found. The toggle cannot enable an inactive hook.";
     entityCullNode.type = pl::modmenu::ConfigControlTypeV2::Toggle;
     entityCullNode.defaultValue = "false";
