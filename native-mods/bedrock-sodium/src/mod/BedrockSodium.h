@@ -21,6 +21,7 @@ public:
     bool unload();
 
     void onPresent();
+    ll::mod::NativeMod& getSelf() const { return mSelf; }
 
 private:
     bool installHooks();
