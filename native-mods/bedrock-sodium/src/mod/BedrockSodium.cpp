@@ -40,6 +40,14 @@ using GlDeleteVertexArraysFn = void (*)(GLsizei, const GLuint *);
 using GlBindFramebufferFn = void (*)(GLenum, GLuint);
 using GlDeleteFramebuffersFn = void (*)(GLsizei, const GLuint *);
 
+using CameraRenderFn = void (*)(void*, void*, const void*, void*);
+using ActorRenderBasicFn = void (*)(void*, void*, void*, bool);
+using ActorRenderCameraFn = void (*)(void*, void*, void*, const void*, const void*, const void*, bool);
+using ActorGetAabbFn = const void* (*)(const void*);
+using CameraIsAabbVisibleFn = bool (*)(const void*, const void*, bool);
+using CameraGetTypeFn = std::uint8_t (*)(const void*);
+using TerrainGetMaterialFn = const void* (*)(const void*, const void*, std::uint8_t);
+
 constexpr std::string_view ModuleId = "bedrock_sodium.main";
 
 std::atomic<BedrockSodiumMod *> gMod{nullptr};
@@ -78,6 +86,13 @@ std::atomic<std::uint64_t> gSkippedFramebufferCalls{0};
 std::atomic<float> gFps{0.0f};
 std::atomic<float> gFrameMilliseconds{0.0f};
 
+std::atomic<bool> gEntityFrustumCullingEnabled{true};
+std::atomic<bool> gChunkMaterialCacheEnabled{true};
+std::atomic<bool> gEntityCullingReady{false};
+std::atomic<bool> gChunkMaterialCacheReady{false};
+std::atomic<std::uint64_t> gRenderOptimizationFrame{1};
+thread_local void* tActivePlayerCamera{};
+
 void *gOriginalSwapBuffers{};
 void *gOriginalSwapInterval{};
 void *gOriginalMakeCurrent{};
@@ -94,6 +109,14 @@ void *gOriginalBindVertexArray{};
 void *gOriginalDeleteVertexArrays{};
 void *gOriginalBindFramebuffer{};
 void *gOriginalDeleteFramebuffers{};
+
+void *gOriginalCameraRender{};
+void *gOriginalActorRenderBasic{};
+void *gOriginalActorRenderCamera{};
+void *gOriginalActorGetAabb{};
+void *gOriginalCameraIsAabbVisible{};
+void *gOriginalCameraGetType{};
+void *gOriginalTerrainGetMaterial{};
 
 struct ProgramCache {
     EGLContext context{EGL_NO_CONTEXT};
@@ -166,6 +189,177 @@ void *findSymbol(void *primary, void *fallback, const char *name) {
     return symbol;
 }
 
+
+void* findGameSymbol(void* gameLibrary, const char* name) {
+    void* symbol = dlsym(RTLD_DEFAULT, name);
+    if (!symbol && gameLibrary) symbol = dlsym(gameLibrary, name);
+    return symbol;
+}
+
+bool shouldCullEntity(void* actor) {
+    if (!gModuleEnabled.load(std::memory_order_relaxed) ||
+        !gEntityFrustumCullingEnabled.load(std::memory_order_relaxed) ||
+        !gEntityCullingReady.load(std::memory_order_acquire) ||
+        !tActivePlayerCamera || !actor) return false;
+
+    const auto getAabb = functionFrom<ActorGetAabbFn>(gOriginalActorGetAabb);
+    const auto isVisible = functionFrom<CameraIsAabbVisibleFn>(gOriginalCameraIsAabbVisible);
+    if (!getAabb || !isVisible) return false;
+
+    const void* bounds = getAabb(actor);
+    if (!bounds) return false;
+    // Let Bedrock perform its own AABB/frustum test. Never modify actor state.
+    return !isVisible(tActivePlayerCamera, bounds, true);
+}
+
+struct PlayerCameraScope {
+    void* previous{};
+    explicit PlayerCameraScope(void* camera) noexcept : previous(tActivePlayerCamera) {
+        tActivePlayerCamera = camera;
+    }
+    ~PlayerCameraScope() { tActivePlayerCamera = previous; }
+};
+
+void cameraRenderDetour(void* self, void* context, const void* renderObject, void* clientInstance) {
+    const auto original = functionFrom<CameraRenderFn>(gOriginalCameraRender);
+    if (!original) return;
+    const auto getType = functionFrom<CameraGetTypeFn>(gOriginalCameraGetType);
+    // LevelRendererCameraType::Player == 2; leave shadow and map cameras untouched.
+    const bool isPlayerCamera = getType && getType(self) == 2;
+    if (!isPlayerCamera || !gEntityCullingReady.load(std::memory_order_relaxed)) {
+        original(self, context, renderObject, clientInstance);
+        return;
+    }
+    PlayerCameraScope scope{self};
+    original(self, context, renderObject, clientInstance);
+}
+
+void actorRenderBasicDetour(void* self, void* context, void* actor, bool ignoreLighting) {
+    const auto original = functionFrom<ActorRenderBasicFn>(gOriginalActorRenderBasic);
+    if (!original) return;
+    if (shouldCullEntity(actor)) return;
+    original(self, context, actor, ignoreLighting);
+}
+
+void actorRenderCameraDetour(void* self, void* context, void* actor,
+                             const void* cameraTarget, const void* position,
+                             const void* rotation, bool ignoreLighting) {
+    const auto original = functionFrom<ActorRenderCameraFn>(gOriginalActorRenderCamera);
+    if (!original) return;
+    if (shouldCullEntity(actor)) return;
+    original(self, context, actor, cameraTarget, position, rotation, ignoreLighting);
+}
+
+struct MaterialLookupEntry {
+    const void* manager{};
+    const void* layer{};
+    std::uint8_t lod{};
+    const void* material{};
+};
+thread_local std::array<MaterialLookupEntry, 64> tMaterialLookupCache{};
+thread_local std::uint64_t tMaterialLookupEpoch{};
+thread_local std::size_t tMaterialLookupCursor{};
+
+const void* terrainGetMaterialDetour(const void* manager, const void* layer, std::uint8_t lod) {
+    const auto original = functionFrom<TerrainGetMaterialFn>(gOriginalTerrainGetMaterial);
+    if (!original) return nullptr;
+    if (!gModuleEnabled.load(std::memory_order_relaxed) ||
+        !gChunkMaterialCacheEnabled.load(std::memory_order_relaxed) ||
+        !gChunkMaterialCacheReady.load(std::memory_order_acquire)) {
+        return original(manager, layer, lod);
+    }
+
+    const auto epoch = gRenderOptimizationFrame.load(std::memory_order_acquire);
+    if (epoch != tMaterialLookupEpoch) {
+        tMaterialLookupCache.fill({});
+        tMaterialLookupEpoch = epoch;
+        tMaterialLookupCursor = 0;
+    }
+    for (const auto& entry : tMaterialLookupCache) {
+        if (entry.manager == manager && entry.layer == layer &&
+            entry.lod == lod && entry.material) return entry.material;
+    }
+
+    const void* material = original(manager, layer, lod);
+    if (material) {
+        auto& slot = tMaterialLookupCache[tMaterialLookupCursor++ % tMaterialLookupCache.size()];
+        slot = MaterialLookupEntry{manager, layer, lod, material};
+    }
+    return material;
+}
+
+void installBedrockRenderOptimizations(BedrockSodiumMod& mod,
+                                       void* gameLibrary,
+                                       pl::memory::HookHandle& cameraHook,
+                                       pl::memory::HookHandle& basicActorHook,
+                                       pl::memory::HookHandle& cameraActorHook,
+                                       pl::memory::HookHandle& materialHook) {
+    const auto cameraRender = findGameSymbol(
+        gameLibrary,
+        "_ZN19LevelRendererCamera6renderER22BaseActorRenderContextRK16ViewRenderObjectR15IClientInstance");
+    const auto cameraType = findGameSymbol(
+        gameLibrary, "_ZNK19LevelRendererCamera13getCameraTypeEv");
+    const auto actorRenderBasic = findGameSymbol(
+        gameLibrary, "_ZN21ActorRenderDispatcher6renderER22BaseActorRenderContextR5Actorb");
+    const auto actorRenderCamera = findGameSymbol(
+        gameLibrary, "_ZN21ActorRenderDispatcher6renderER22BaseActorRenderContextR5ActorRK4Vec3S6_RK4Vec2b");
+    const auto actorGetAabb = findGameSymbol(gameLibrary, "_ZNK5Actor7getAABBEv");
+    const auto cameraIsAabbVisible = findGameSymbol(
+        gameLibrary, "_ZNK19LevelRendererCamera13isAABBVisibleERK4AABBb");
+    const auto terrainGetMaterial = findGameSymbol(
+        gameLibrary, "_ZNK31TerrainMaterialVariationManager11getMaterialERK12TerrainLayer15TerrainLayerLOD");
+
+    const bool entitySymbolsReady = cameraRender && cameraType && actorRenderBasic &&
+        actorRenderCamera && actorGetAabb && cameraIsAabbVisible;
+    if (entitySymbolsReady) {
+        gOriginalCameraGetType = const_cast<void*>(cameraType);
+        gOriginalActorGetAabb = const_cast<void*>(actorGetAabb);
+        gOriginalCameraIsAabbVisible = const_cast<void*>(cameraIsAabbVisible);
+        cameraHook = pl::memory::HookHandle(
+            const_cast<void*>(cameraRender), reinterpret_cast<void*>(&cameraRenderDetour),
+            &gOriginalCameraRender);
+        basicActorHook = pl::memory::HookHandle(
+            const_cast<void*>(actorRenderBasic), reinterpret_cast<void*>(&actorRenderBasicDetour),
+            &gOriginalActorRenderBasic);
+        cameraActorHook = pl::memory::HookHandle(
+            const_cast<void*>(actorRenderCamera), reinterpret_cast<void*>(&actorRenderCameraDetour),
+            &gOriginalActorRenderCamera);
+        const bool ready = cameraHook.installed() && basicActorHook.installed() &&
+            cameraActorHook.installed();
+        gEntityCullingReady.store(ready, std::memory_order_release);
+        if (!ready) {
+            cameraActorHook.reset();
+            basicActorHook.reset();
+            cameraHook.reset();
+            mod.getSelf().getLogger().warn(
+                "Entity frustum culling symbols were found but one or more hooks failed; disabled safely.");
+        } else {
+            mod.getSelf().getLogger().info(
+                "Entity frustum culling is available (player camera only; shadow cameras excluded).");
+        }
+    } else {
+        gEntityCullingReady.store(false, std::memory_order_release);
+        mod.getSelf().getLogger().warn(
+            "Entity frustum culling unavailable: required Bedrock render symbols were not exported by this game build.");
+    }
+
+    if (terrainGetMaterial) {
+        materialHook = pl::memory::HookHandle(
+            const_cast<void*>(terrainGetMaterial), reinterpret_cast<void*>(&terrainGetMaterialDetour),
+            &gOriginalTerrainGetMaterial);
+    }
+    const bool materialReady = materialHook.installed();
+    gChunkMaterialCacheReady.store(materialReady, std::memory_order_release);
+    if (!materialReady) {
+        materialHook.reset();
+        mod.getSelf().getLogger().warn(
+            "Chunk material lookup cache unavailable: TerrainMaterialVariationManager::getMaterial was not exported.");
+    } else {
+        mod.getSelf().getLogger().info(
+            "Chunk material lookup cache is ready; results are cached per rendering frame.");
+    }
+}
+
 EGLBoolean swapBuffersDetour(EGLDisplay display, EGLSurface surface) {
     const auto original = functionFrom<EglSwapBuffersFn>(gOriginalSwapBuffers);
     if (!original) return EGL_FALSE;
@@ -188,7 +382,9 @@ EGLBoolean swapBuffersDetour(EGLDisplay display, EGLSurface surface) {
     if (auto *mod = gMod.load(std::memory_order_acquire)) {
         mod->onPresent();
     }
-    return original(display, surface);
+    const EGLBoolean result = original(display, surface);
+    if (result == EGL_TRUE) gRenderOptimizationFrame.fetch_add(1, std::memory_order_acq_rel);
+    return result;
 }
 
 EGLBoolean swapIntervalDetour(EGLDisplay display, EGLint interval) {
