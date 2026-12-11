@@ -1,0 +1,69 @@
+name: Build Sodium+ Windows GDK x64
+
+on:
+  push:
+    branches:
+      - windows-gdk-port
+      - main
+    paths:
+      - "native-mods/bedrock-sodium-windows/**"
+      - ".github/workflows/build-sodium-windows-gdk.yml"
+  pull_request:
+    paths:
+      - "native-mods/bedrock-sodium-windows/**"
+      - ".github/workflows/build-sodium-windows-gdk.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-windows-x64:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+
+      - name: Configure Windows x64
+        run: cmake -S native-mods/bedrock-sodium-windows -B build/sodium-windows -A x64
+
+      - name: Build Windows DLL and .mcmod package
+        run: |
+          cmake --build build/sodium-windows --config Release --parallel
+          cmake --build build/sodium-windows --config Release --target mcmod_package
+
+      - name: Verify x64 DLL and package manifest
+        shell: pwsh
+        run: |
+          $dll = "build/sodium-windows/Release/sodium-plus.dll"
+          if (!(Test-Path $dll)) { throw "Windows DLL was not produced." }
+
+          $stream = [System.IO.File]::OpenRead($dll)
+          try {
+            $reader = [System.IO.BinaryReader]::new($stream)
+            $stream.Position = 0x3c
+            $peOffset = $reader.ReadInt32()
+            $stream.Position = $peOffset
+            if ($reader.ReadUInt32() -ne 0x00004550) { throw "Invalid PE signature." }
+            if ($reader.ReadUInt16() -ne 0x8664) { throw "DLL is not x64." }
+          } finally {
+            $stream.Dispose()
+          }
+
+          $package = "build/sodium-windows/sodium-plus-2.1.0-windows-x64.mcmod"
+          if (!(Test-Path $package)) { throw "The .mcmod package was not produced." }
+          $temp = Join-Path $env:RUNNER_TEMP "sodium-plus-package-check"
+          Remove-Item $temp -Recurse -Force -ErrorAction SilentlyContinue
+          Expand-Archive -Path $package -DestinationPath $temp
+          $manifest = Get-Content (Join-Path $temp "manifest.json") -Raw | ConvertFrom-Json
+          if ($manifest.type -ne "preload-native") { throw "Wrong Windows loader type." }
+          if ($manifest.entry -ne "sodium-plus.dll") { throw "Wrong DLL entry." }
+          if (!(Test-Path (Join-Path $temp $manifest.entry))) { throw "Manifest entry DLL is missing." }
+
+      - name: Upload Windows GDK package
+        uses: actions/upload-artifact@v4
+        with:
+          name: Sodium-Plus-2.1.0-Windows-GDK-x64
+          path: build/sodium-windows/sodium-plus-2.1.0-windows-x64.mcmod
+          if-no-files-found: error
+          retention-days: 30
