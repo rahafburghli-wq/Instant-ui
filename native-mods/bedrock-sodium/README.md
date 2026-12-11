@@ -1,4 +1,4 @@
-# Sodium+ 2.1.2 (ARM64 LeviPack)
+# Sodium+ 2.1.3 (ARM64 LeviPack)
 
 Native Bedrock/LeviLauncher performance mod with device-aware maximum-FPS profiles, editable manual settings, and optional render optimizations.
 
@@ -46,7 +46,7 @@ Instant UI overrides Bedrock's standard UI transition timing variables and loadi
 
 ## Limits
 
-Sodium+ does not overclock CPU/GPU, change Android's governor, bypass thermal limits, replace Bedrock's chunk scheduler, or change render distance. The optional entity feature is frustum culling only: it skips an entity draw call when Bedrock reports its AABB outside the active player-camera frustum. It does not perform wall/terrain occlusion culling, does not cull block entities, and does not stop entity simulation. The chunk feature caches repeated terrain material lookups within one render frame; it does not move chunk building onto new worker threads or rewrite Bedrock's chunk scheduler. Both features activate only when their exact symbols and hooks resolve; otherwise they remain inactive. VSync-off mode may increase heat, battery drain and tearing. Stop using experimental GL caches if visual glitches or crashes appear.
+Sodium+ does not overclock the CPU/GPU, change Android's governor, bypass thermal limits, or change render distance. The optional entity feature is frustum culling only: it skips an entity draw call when Bedrock reports its bounds outside the active player-camera frustum. It does not perform wall/terrain occlusion culling, does not cull block entities, and does not stop entity simulation. Entity culling activates only when its required symbols and hooks resolve; otherwise it remains inactive. VSync-off mode may increase heat, battery drain and frame-time variance. Stop using experimental GL caches if visual glitches or crashes appear.
 
 No fixed memory offsets, server packet hooks, movement edits or gameplay automation are used.
 
@@ -57,12 +57,12 @@ No fixed memory offsets, server packet hooks, movement edits or gameplay automat
 - LeviLauncher Android native preloader
 - Android NDK 28.2.13676358 (r28c)
 
-GitHub Actions builds sodium-plus-2.1.2-arm64-v8a.levipack.
+GitHub Actions builds sodium-plus-2.1.3-arm64-v8a.levipack.
 
 ## Install and test
 
 1. Remove older Sodium+ versions from LeviLauncher.
-2. Import sodium-plus-2.1.2-arm64-v8a.levipack.
+2. Import sodium-plus-2.1.3-arm64-v8a.levipack.
 3. Enable Sodium+ and check the detected tier in its Automatic optimization category.
 4. Test identical world and render settings before/after; compare average FPS and frame-time, not only peak FPS.
 5. If texture issues appear, disable Skip redundant GL texture binds; if program/shader issues appear, disable Skip redundant GL program binds.
@@ -71,13 +71,13 @@ GitHub Actions builds sodium-plus-2.1.2-arm64-v8a.levipack.
 Real-device behavior still needs to be tested on your phone.
 
 
-## Graphics and HUD options (2.1.2)
+## Graphics and HUD options (2.1.3)
 
 - The Sodium+ FPS/frame-time overlay is off by default. Enable it in the HUD / UI optimizations category only when needed; this overlay is not the game's HUD.
 - The HUD refresh interval can be adjusted from 250 to 2000 ms. Higher values reduce overlay refresh work.
 - GL skip counters are optional and off by default.
 - The "Optimize HUD / UI graphics state" switch enables the same shared GL state caches for HUD/menu and world rendering: duplicate GL program, texture, array-buffer, vertex-array and framebuffer state changes are skipped when their complete hook sets are available. It does not reduce vanilla HUD widget draw count or redraw frequency and is not entity culling.
-- Entity frustum culling and chunk material lookup caching use runtime-resolved Bedrock symbols; each feature is shown as unavailable and kept inactive if its complete hook set cannot be installed. They have not yet been confirmed in a live Android 1.26.70 session.
+- Entity frustum culling uses runtime-resolved Bedrock symbols and stays inactive if its complete hook set cannot be installed. It still needs live-device verification on Android 1.26.70.
 - If an `mods/arke` directory is present beside Sodium+ in the mods directory, Sodium+ disables all redundant GL state-call caches to reduce shader-renderer conflicts. The guard is automatic; manual cache switches cannot override it.
 
-The Android artifact uses EGL/OpenGL ES and the Android preloader. Its entity and chunk-material hooks are separate from the Windows LeviLamina implementation and require live-device verification.
+The Android artifact uses EGL/OpenGL ES and the Android preloader. Its entity-frustum hook is separate from the Windows LeviLamina implementation and requires live-device verification.
