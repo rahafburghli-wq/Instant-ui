@@ -1,5 +1,3 @@
-#define WIN32_LEAN_AND_MEAN
-#define NOMINMAX
 #include <windows.h>
 #include <d3d12.h>
 #include <dxgi1_2.h>
@@ -574,25 +572,6 @@ HRESULT STDMETHODCALLTYPE swapChainPresent1Detour(
     const HRESULT result = gOriginalPresent1(self, interval, flags, parameters);
     if (SUCCEEDED(result) && (!primary || primary == self)) recordFrame();
     return result;
-}
-
-HRESULT STDMETHODCALLTYPE swapChainPresentDetour(
-    IDXGISwapChain* self, UINT syncInterval, UINT flags) {
-    if (!gOriginalPresent) return DXGI_ERROR_INVALID_CALL;
-    void* primary = gPrimarySwapChain.load(std::memory_order_relaxed);
-    if (!primary || primary == self) recordFrame();
-    const UINT interval = gDisableVsync.load(std::memory_order_relaxed) ? 0U : syncInterval;
-    return gOriginalPresent(self, interval, flags);
-}
-
-HRESULT STDMETHODCALLTYPE swapChainPresent1Detour(
-    IDXGISwapChain1* self, UINT syncInterval, UINT flags,
-    const DXGI_PRESENT_PARAMETERS* parameters) {
-    if (!gOriginalPresent1) return DXGI_ERROR_INVALID_CALL;
-    void* primary = gPrimarySwapChain.load(std::memory_order_relaxed);
-    if (!primary || primary == self) recordFrame();
-    const UINT interval = gDisableVsync.load(std::memory_order_relaxed) ? 0U : syncInterval;
-    return gOriginalPresent1(self, interval, flags, parameters);
 }
 
 BOOL CALLBACK findGameWindowCallback(HWND window, LPARAM parameter) {
