@@ -186,9 +186,11 @@ void reloadConfig() {
     std::wifstream file(gConfigPath);
     if (!file) return;
 
+    const bool previousSkipPipeline = gSkipPipelineState.load(std::memory_order_relaxed);
+    const bool previousSkipRoot = gSkipRootSignature.load(std::memory_order_relaxed);
     bool disableVsync = gDisableVsync.load(std::memory_order_relaxed);
-    bool skipPipeline = gSkipPipelineState.load(std::memory_order_relaxed);
-    bool skipRoot = gSkipRootSignature.load(std::memory_order_relaxed);
+    bool skipPipeline = previousSkipPipeline;
+    bool skipRoot = previousSkipRoot;
     bool hudEnabled = gHudEnabled.load(std::memory_order_relaxed);
     int refresh = gHudRefreshMs.load(std::memory_order_relaxed);
 
@@ -210,11 +212,18 @@ void reloadConfig() {
         }
     }
 
+    const bool arkePresent = gArkeDetected.load(std::memory_order_relaxed);
+    const bool effectiveSkipPipeline = skipPipeline && !arkePresent;
+    const bool effectiveSkipRoot = skipRoot && !arkePresent;
+    if (previousSkipPipeline != effectiveSkipPipeline ||
+        previousSkipRoot != effectiveSkipRoot) {
+        std::unique_lock stateLock(gCommandStateMutex);
+        gCommandStates.clear();
+    }
+
     gDisableVsync.store(disableVsync, std::memory_order_relaxed);
-    gSkipPipelineState.store(skipPipeline && !gArkeDetected.load(std::memory_order_relaxed),
-                             std::memory_order_relaxed);
-    gSkipRootSignature.store(skipRoot && !gArkeDetected.load(std::memory_order_relaxed),
-                             std::memory_order_relaxed);
+    gSkipPipelineState.store(effectiveSkipPipeline, std::memory_order_relaxed);
+    gSkipRootSignature.store(effectiveSkipRoot, std::memory_order_relaxed);
     gHudEnabled.store(hudEnabled, std::memory_order_relaxed);
     gHudRefreshMs.store(std::clamp(refresh, 250, 2000), std::memory_order_relaxed);
 }
@@ -274,7 +283,11 @@ HRESULT STDMETHODCALLTYPE commandListResetDetour(
     const auto original = gOriginalCommandListReset;
     if (!original) return E_FAIL;
     const HRESULT result = original(self, allocator, initialState);
-    if (SUCCEEDED(result)) resetCommandState(self, initialState);
+    if (SUCCEEDED(result) &&
+        (gSkipPipelineState.load(std::memory_order_relaxed) ||
+         gSkipRootSignature.load(std::memory_order_relaxed))) {
+        resetCommandState(self, initialState);
+    }
     return result;
 }
 
@@ -284,7 +297,10 @@ void STDMETHODCALLTYPE commandListClearStateDetour(
     const auto original = gOriginalCommandListClearState;
     if (!original) return;
     original(self, pipelineState);
-    resetCommandState(self, pipelineState);
+    if (gSkipPipelineState.load(std::memory_order_relaxed) ||
+        gSkipRootSignature.load(std::memory_order_relaxed)) {
+        resetCommandState(self, pipelineState);
+    }
 }
 
 void STDMETHODCALLTYPE setPipelineStateDetour(
@@ -293,11 +309,12 @@ void STDMETHODCALLTYPE setPipelineStateDetour(
     const auto original = gOriginalSetPipelineState;
     if (!original) return;
 
-    const auto state = readCommandState(self);
-    if (gSkipPipelineState.load(std::memory_order_relaxed) &&
-        state.pipelineKnown && state.pipelineState == pipelineState) {
+    if (!gSkipPipelineState.load(std::memory_order_relaxed)) {
+        original(self, pipelineState);
         return;
     }
+    const auto state = readCommandState(self);
+    if (state.pipelineKnown && state.pipelineState == pipelineState) return;
     original(self, pipelineState);
     updatePipelineState(self, pipelineState);
 }
@@ -308,11 +325,12 @@ void STDMETHODCALLTYPE setGraphicsRootSignatureDetour(
     const auto original = gOriginalSetGraphicsRootSignature;
     if (!original) return;
 
-    const auto state = readCommandState(self);
-    if (gSkipRootSignature.load(std::memory_order_relaxed) &&
-        state.rootSignatureKnown && state.graphicsRootSignature == rootSignature) {
+    if (!gSkipRootSignature.load(std::memory_order_relaxed)) {
+        original(self, rootSignature);
         return;
     }
+    const auto state = readCommandState(self);
+    if (state.rootSignatureKnown && state.graphicsRootSignature == rootSignature) return;
     original(self, rootSignature);
     updateRootSignature(self, rootSignature);
 }
@@ -334,7 +352,10 @@ void installCommandListHooks(ID3D12GraphicsCommandList* list,
     createHook(vtable[30], reinterpret_cast<void*>(&setGraphicsRootSignatureDetour),
                reinterpret_cast<void**>(&gOriginalSetGraphicsRootSignature), L"ID3D12GraphicsCommandList::SetGraphicsRootSignature");
 
-    resetCommandState(list, initialState);
+    if (gSkipPipelineState.load(std::memory_order_relaxed) ||
+        gSkipRootSignature.load(std::memory_order_relaxed)) {
+        resetCommandState(list, initialState);
+    }
 }
 
 HRESULT STDMETHODCALLTYPE createCommandListDetour(
