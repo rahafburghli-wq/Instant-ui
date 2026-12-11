@@ -46,7 +46,7 @@ Instant UI overrides Bedrock's standard UI transition timing variables and loadi
 
 ## Limits
 
-Sodium+ does not overclock CPU/GPU, change Android's governor, bypass thermal limits, modify Minecraft's internal chunk renderer, add entity culling, or change render distance. Entity culling is not included because this build does not expose a safe Bedrock entity visibility/render-list interface; attempting it through generic GL hooks could incorrectly hide visible entities. VSync-off mode may increase heat, battery drain and tearing. Stop using experimental GL caches if visual glitches or crashes appear.
+Sodium+ does not overclock CPU/GPU, change Android's governor, bypass thermal limits, replace Bedrock's chunk scheduler, or change render distance. The optional entity feature is frustum culling only: it skips an entity draw call when Bedrock reports its AABB outside the active player-camera frustum. It does not perform wall/terrain occlusion culling, does not cull block entities, and does not stop entity simulation. The chunk feature caches repeated terrain material lookups within one render frame; it does not move chunk building onto new worker threads or rewrite Bedrock's chunk scheduler. Both features activate only when their exact symbols and hooks resolve; otherwise they remain inactive. VSync-off mode may increase heat, battery drain and tearing. Stop using experimental GL caches if visual glitches or crashes appear.
 
 No fixed memory offsets, server packet hooks, movement edits or gameplay automation are used.
 
@@ -77,7 +77,7 @@ Real-device behavior still needs to be tested on your phone.
 - The HUD refresh interval can be adjusted from 250 to 2000 ms. Higher values reduce overlay refresh work.
 - GL skip counters are optional and off by default.
 - The "Optimize HUD / UI graphics state" switch enables the same shared GL state caches for HUD/menu and world rendering: duplicate GL program, texture, array-buffer, vertex-array and framebuffer state changes are skipped when their complete hook sets are available. It does not reduce vanilla HUD widget draw count or redraw frequency and is not entity culling.
-- Entity and block-entity visibility culling is not enabled: this build has no verified safe visibility-list hook.
+- Entity frustum culling and chunk material lookup caching use runtime-resolved Bedrock symbols; each feature is shown as unavailable and kept inactive if its complete hook set cannot be installed. They have not yet been confirmed in a live Android 1.26.70 session.
 - If an `mods/arke` directory is present beside Sodium+ in the mods directory, Sodium+ disables all redundant GL state-call caches to reduce shader-renderer conflicts. The guard is automatic; manual cache switches cannot override it.
 
-The Android artifact uses EGL/OpenGL ES and the Android preloader. The separate Windows GDK x64 `.mcmod` is published alongside it in the Sodium+ 2.1.0 release; its Direct3D 12 state cache is a separate implementation and requires independent runtime testing.
+The Android artifact uses EGL/OpenGL ES and the Android preloader. Its entity and chunk-material hooks are separate from the Windows LeviLamina implementation and require live-device verification.
