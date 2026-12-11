@@ -935,6 +935,20 @@ void refreshHudText() {
     text.precision(1);
     text << L"Sodium+ 2.1.0   " << gFramesPerSecond.load(std::memory_order_relaxed)
          << L" FPS   " << gFrameTimeMs.load(std::memory_order_relaxed) << L" ms";
+    if (gHudShowStateStats.load(std::memory_order_relaxed)) {
+        const auto pso = gSkippedPipelineStateCalls.load(std::memory_order_relaxed);
+        const auto root = gSkippedRootSignatureCalls.load(std::memory_order_relaxed);
+        const auto topology = gSkippedTopologyCalls.load(std::memory_order_relaxed);
+        const auto viewports = gSkippedViewportCalls.load(std::memory_order_relaxed);
+        const auto scissors = gSkippedScissorCalls.load(std::memory_order_relaxed);
+        const auto blend = gSkippedBlendFactorCalls.load(std::memory_order_relaxed);
+        const auto stencil = gSkippedStencilCalls.load(std::memory_order_relaxed);
+        const auto heaps = gSkippedDescriptorHeapCalls.load(std::memory_order_relaxed);
+        text << L"   D3D skips P/R/T/V/S/B/St/H: "
+             << pso << L"/" << root << L"/" << topology << L"/"
+             << viewports << L"/" << scissors << L"/" << blend << L"/"
+             << stencil << L"/" << heaps;
+    }
     std::lock_guard lock(gHudTextMutex);
     gHudText = text.str();
 }
@@ -1005,7 +1019,7 @@ DWORD WINAPI overlayThreadProc(void*) {
         WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOPMOST |
         WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
         windowClass.lpszClassName, L"Sodium+ HUD", WS_POPUP,
-        0, 0, 330, 48, nullptr, nullptr, gModule, nullptr);
+        0, 0, 640, 48, nullptr, nullptr, gModule, nullptr);
 
     if (!gOverlayWindow) {
         logLine(L"HUD overlay window could not be created.");
@@ -1035,7 +1049,7 @@ DWORD WINAPI overlayThreadProc(void*) {
             RECT rect{};
             if (GetWindowRect(gameWindow, &rect)) {
                 SetWindowPos(gOverlayWindow, HWND_TOPMOST,
-                    rect.left + 14, rect.top + 38, 330, 48,
+                    rect.left + 14, rect.top + 38, 640, 48,
                     SWP_NOACTIVATE | SWP_SHOWWINDOW);
             }
         } else {
@@ -1107,6 +1121,8 @@ DWORD WINAPI initializeThreadProc(void*) {
 
     logLine(L"Sodium+ Windows GDK x64 loaded.");
     writeDefaultConfig();
+
+    scanWindowsPerformanceProfile();
 
     const bool arke = detectArkeFolder();
     gArkeDetected.store(arke, std::memory_order_relaxed);
