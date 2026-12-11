@@ -11,6 +11,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <dlfcn.h>
+#include <filesystem>
 #include <limits>
 #include <mutex>
 #include <string>
@@ -43,7 +44,11 @@ constexpr std::string_view ModuleId = "bedrock_sodium.main";
 
 std::atomic<BedrockSodiumMod *> gMod{nullptr};
 std::atomic<bool> gModuleEnabled{true};
-std::atomic<bool> gShowFps{true};
+std::atomic<bool> gShowFps{false};
+std::atomic<bool> gShowGlStats{false};
+std::atomic<int> gHudRefreshMs{500};
+std::atomic<bool> gArkeDetected{false};
+std::atomic<bool> gStateCallCulling{true};
 std::atomic<bool> gDisableVsync{false};
 std::atomic<bool> gProgramBindCache{false};
 std::atomic<bool> gProgramBindCacheReady{false};
@@ -138,6 +143,11 @@ thread_local EGLSurface tIntervalSurface{EGL_NO_SURFACE};
 thread_local EGLint tRequestedSwapInterval{1};
 thread_local EGLint tAppliedSwapInterval{std::numeric_limits<EGLint>::min()};
 thread_local bool tHasRequestedSwapInterval{false};
+
+void clearHudOverlay() {
+    pl::modmenu::submitDrawCommands(
+        ModuleId, std::span<const pl::modmenu::DrawCommand>{});
+}
 
 bool parseBool(std::string_view value) {
     return value == "true" || value == "1" || value == "on" || value == "yes" ||
@@ -547,6 +557,7 @@ void linkProgramDetour(GLuint program) {
 
 void onModuleToggle(std::string_view, bool enabled) {
     gModuleEnabled.store(enabled, std::memory_order_relaxed);
+    if (!enabled) clearHudOverlay();
 }
 
 void refreshSettingsSchema();
@@ -559,9 +570,12 @@ void applyAutomaticProfile() {
     }
 
     if (gAutoOptimize.load(std::memory_order_relaxed)) {
-        const bool performanceCapable =
-            profile.tier == optimizer::Tier::Balanced ||
-            profile.tier == optimizer::Tier::High;
+        const bool rendererCompatible =
+            !gArkeDetected.load(std::memory_order_relaxed) &&
+            gStateCallCulling.load(std::memory_order_relaxed);
+        const bool performanceCapable = rendererCompatible &&
+            (profile.tier == optimizer::Tier::Balanced ||
+             profile.tier == optimizer::Tier::High);
         const bool maximumFps = profile.tier == optimizer::Tier::High;
         if (!gManualCacheOverride.load(std::memory_order_relaxed)) {
             gProgramBindCache.store(performanceCapable && gProgramBindCacheReady.load(std::memory_order_acquire), std::memory_order_relaxed);
@@ -592,27 +606,63 @@ void onConfigChanged(std::string_view, std::string_view key,
     const bool enabled = parseBool(value);
     if (key == "show_fps") {
         gShowFps.store(enabled, std::memory_order_relaxed);
+        if (!enabled) clearHudOverlay();
+    } else if (key == "show_gl_stats") {
+        gShowGlStats.store(enabled, std::memory_order_relaxed);
+    } else if (key == "hud_refresh_ms") {
+        try {
+            const int refreshMs = std::stoi(std::string(value));
+            gHudRefreshMs.store(std::clamp(refreshMs, 250, 2000),
+                                std::memory_order_relaxed);
+        } catch (...) {
+            // Ignore malformed UI values and keep the last valid interval.
+        }
+    } else if (key == "state_call_culling") {
+        gStateCallCulling.store(enabled, std::memory_order_relaxed);
+        gManualCacheOverride.store(true, std::memory_order_relaxed);
+        gManualTextureCacheOverride.store(true, std::memory_order_relaxed);
+        gManualBufferCacheOverride.store(true, std::memory_order_relaxed);
+        gManualVertexArrayCacheOverride.store(true, std::memory_order_relaxed);
+        gManualFramebufferCacheOverride.store(true, std::memory_order_relaxed);
+        const bool allowed = enabled &&
+            !gArkeDetected.load(std::memory_order_relaxed);
+        gProgramBindCache.store(allowed && gProgramBindCacheReady.load(std::memory_order_acquire), std::memory_order_relaxed);
+        gTextureBindCache.store(allowed && gTextureBindCacheReady.load(std::memory_order_acquire), std::memory_order_relaxed);
+        gBufferBindCache.store(allowed && gBufferBindCacheReady.load(std::memory_order_acquire), std::memory_order_relaxed);
+        gVertexArrayBindCache.store(allowed && gVertexArrayBindCacheReady.load(std::memory_order_acquire), std::memory_order_relaxed);
+        gFramebufferBindCache.store(allowed && gFramebufferBindCacheReady.load(std::memory_order_acquire), std::memory_order_relaxed);
+        invalidateGlStateCaches();
     } else if (key == "disable_vsync") {
         gManualVsyncOverride.store(true, std::memory_order_relaxed);
         gDisableVsync.store(enabled, std::memory_order_relaxed);
     } else if (key == "program_bind_cache") {
         gManualCacheOverride.store(true, std::memory_order_relaxed);
-        gProgramBindCache.store(enabled && gProgramBindCacheReady.load(std::memory_order_acquire), std::memory_order_relaxed);
+        gProgramBindCache.store(enabled && gStateCallCulling.load(std::memory_order_relaxed) &&
+            !gArkeDetected.load(std::memory_order_relaxed) &&
+            gProgramBindCacheReady.load(std::memory_order_acquire), std::memory_order_relaxed);
     } else if (key == "texture_bind_cache") {
         gManualTextureCacheOverride.store(true, std::memory_order_relaxed);
-        gTextureBindCache.store(enabled && gTextureBindCacheReady.load(std::memory_order_acquire), std::memory_order_relaxed);
+        gTextureBindCache.store(enabled && gStateCallCulling.load(std::memory_order_relaxed) &&
+            !gArkeDetected.load(std::memory_order_relaxed) &&
+            gTextureBindCacheReady.load(std::memory_order_acquire), std::memory_order_relaxed);
         invalidateGlStateCaches();
     } else if (key == "buffer_bind_cache") {
         gManualBufferCacheOverride.store(true, std::memory_order_relaxed);
-        gBufferBindCache.store(enabled && gBufferBindCacheReady.load(std::memory_order_acquire), std::memory_order_relaxed);
+        gBufferBindCache.store(enabled && gStateCallCulling.load(std::memory_order_relaxed) &&
+            !gArkeDetected.load(std::memory_order_relaxed) &&
+            gBufferBindCacheReady.load(std::memory_order_acquire), std::memory_order_relaxed);
         invalidateGlStateCaches();
     } else if (key == "vertex_array_bind_cache") {
         gManualVertexArrayCacheOverride.store(true, std::memory_order_relaxed);
-        gVertexArrayBindCache.store(enabled && gVertexArrayBindCacheReady.load(std::memory_order_acquire), std::memory_order_relaxed);
+        gVertexArrayBindCache.store(enabled && gStateCallCulling.load(std::memory_order_relaxed) &&
+            !gArkeDetected.load(std::memory_order_relaxed) &&
+            gVertexArrayBindCacheReady.load(std::memory_order_acquire), std::memory_order_relaxed);
         invalidateGlStateCaches();
     } else if (key == "framebuffer_bind_cache") {
         gManualFramebufferCacheOverride.store(true, std::memory_order_relaxed);
-        gFramebufferBindCache.store(enabled && gFramebufferBindCacheReady.load(std::memory_order_acquire), std::memory_order_relaxed);
+        gFramebufferBindCache.store(enabled && gStateCallCulling.load(std::memory_order_relaxed) &&
+            !gArkeDetected.load(std::memory_order_relaxed) &&
+            gFramebufferBindCacheReady.load(std::memory_order_acquire), std::memory_order_relaxed);
         invalidateGlStateCaches();
     } else if (key == "auto_optimize") {
         gAutoOptimize.store(enabled, std::memory_order_relaxed);
@@ -629,6 +679,7 @@ void onConfigChanged(std::string_view, std::string_view key,
         gManualBufferCacheOverride.store(false, std::memory_order_relaxed);
         gManualVertexArrayCacheOverride.store(false, std::memory_order_relaxed);
         gManualFramebufferCacheOverride.store(false, std::memory_order_relaxed);
+        gStateCallCulling.store(true, std::memory_order_relaxed);
         if (gAutoOptimize.load(std::memory_order_relaxed)) {
             applyAutomaticProfile();
         } else {
@@ -670,8 +721,10 @@ void refreshSettingsSchema() {
     pl::modmenu::ConfigSchemaBuilder schema;
     schema.category("automatic", "Automatic optimization",
                     "Detects your Android device and selects a safe performance profile.")
-          .category("manual", "Manual settings",
-                    "Manual changes override the matching automatic setting until reset.")
+          .category("graphics", "Graphics optimizations",
+                    "Controls redundant graphics-state calls. Entity visibility culling is not exposed by the current safe hooks.")
+          .category("hud", "HUD optimizations",
+                    "The performance HUD is optional and starts disabled to avoid interfering with menus.")
           .defaultCategory("automatic");
 
     pl::modmenu::ConfigNodeV2 autoNode;
@@ -728,19 +781,47 @@ void refreshSettingsSchema() {
     pl::modmenu::ConfigNodeV2 fpsNode;
     fpsNode.id = "show_fps";
     fpsNode.key = "show_fps";
-    fpsNode.category = "manual";
+    fpsNode.category = "hud";
     fpsNode.title = "FPS / frame-time HUD";
     fpsNode.description = "Show the in-game performance overlay.";
     fpsNode.type = pl::modmenu::ConfigControlTypeV2::Toggle;
-    fpsNode.defaultValue = "true";
+    fpsNode.defaultValue = "false";
     fpsNode.currentValue = gShowFps.load(std::memory_order_relaxed) ? "true" : "false";
     fpsNode.hasCurrentValue = true;
     schema.node(std::move(fpsNode));
 
+    pl::modmenu::ConfigNodeV2 hudStatsNode;
+    hudStatsNode.id = "show_gl_stats";
+    hudStatsNode.key = "show_gl_stats";
+    hudStatsNode.category = "hud";
+    hudStatsNode.title = "Show graphics-cache counters";
+    hudStatsNode.description = "Adds skipped GL-call counters to the HUD. Disabled by default for a smaller, lighter overlay.";
+    hudStatsNode.type = pl::modmenu::ConfigControlTypeV2::Toggle;
+    hudStatsNode.defaultValue = "false";
+    hudStatsNode.currentValue = gShowGlStats.load(std::memory_order_relaxed) ? "true" : "false";
+    hudStatsNode.hasCurrentValue = true;
+    schema.node(std::move(hudStatsNode));
+
+    pl::modmenu::ConfigNodeV2 hudRefreshNode;
+    hudRefreshNode.id = "hud_refresh_ms";
+    hudRefreshNode.key = "hud_refresh_ms";
+    hudRefreshNode.category = "hud";
+    hudRefreshNode.title = "HUD refresh interval";
+    hudRefreshNode.description = "How often the on-screen HUD is refreshed. Higher values reduce overlay update work.";
+    hudRefreshNode.type = pl::modmenu::ConfigControlTypeV2::SliderInt;
+    hudRefreshNode.defaultValue = "500";
+    hudRefreshNode.currentValue = std::to_string(gHudRefreshMs.load(std::memory_order_relaxed));
+    hudRefreshNode.minValue = "250";
+    hudRefreshNode.maxValue = "2000";
+    hudRefreshNode.step = "250";
+    hudRefreshNode.unit = "ms";
+    hudRefreshNode.hasCurrentValue = true;
+    schema.node(std::move(hudRefreshNode));
+
     pl::modmenu::ConfigNodeV2 vsyncNode;
     vsyncNode.id = "disable_vsync";
     vsyncNode.key = "disable_vsync";
-    vsyncNode.category = "manual";
+    vsyncNode.category = "graphics";
     vsyncNode.title = "Disable VSync";
     vsyncNode.description = "May raise uncapped FPS, but can increase battery use, heat and frame-time variance.";
     vsyncNode.type = pl::modmenu::ConfigControlTypeV2::Toggle;
@@ -749,10 +830,30 @@ void refreshSettingsSchema() {
     vsyncNode.hasCurrentValue = true;
     schema.node(std::move(vsyncNode));
 
+    pl::modmenu::ConfigNodeV2 stateCullNode;
+    stateCullNode.id = "state_call_culling";
+    stateCullNode.key = "state_call_culling";
+    stateCullNode.category = "graphics";
+    stateCullNode.title = "Cull redundant GL state calls";
+    stateCullNode.description = "Skips duplicate program, texture, buffer, vertex-array and framebuffer state calls when their complete hook sets are available. This is not entity culling.";
+    stateCullNode.type = pl::modmenu::ConfigControlTypeV2::Toggle;
+    stateCullNode.defaultValue = "true";
+    stateCullNode.currentValue = gStateCallCulling.load(std::memory_order_relaxed) ? "true" : "false";
+    stateCullNode.hasCurrentValue = true;
+    schema.node(std::move(stateCullNode));
+
+    addInfoNode(schema, "entity_culling_status", "graphics", "Entity / block-entity culling",
+                "Not enabled: the current safe hook set does not expose Bedrock's entity visibility list. Sodium+ will not hide entities or block entities through generic GL calls.");
+
+    addInfoNode(schema, "shader_compatibility", "graphics", "Shader-mod compatibility",
+                gArkeDetected.load(std::memory_order_relaxed)
+                    ? "Arke detected in the mods folder. Redundant GL state-call caches are forced off to avoid interfering with its shader renderer."
+                    : "When Arke is present in the mods folder, redundant GL state-call caches are automatically forced off.");
+
     pl::modmenu::ConfigNodeV2 cacheNode;
     cacheNode.id = "program_bind_cache";
     cacheNode.key = "program_bind_cache";
-    cacheNode.category = "manual";
+    cacheNode.category = "graphics";
     cacheNode.title = "Skip redundant GL program binds";
     cacheNode.description = "Experimental. Skips duplicate glUseProgram calls when context and program invalidation hooks are ready.";
     cacheNode.type = pl::modmenu::ConfigControlTypeV2::Toggle;
@@ -764,7 +865,7 @@ void refreshSettingsSchema() {
     pl::modmenu::ConfigNodeV2 textureNode;
     textureNode.id = "texture_bind_cache";
     textureNode.key = "texture_bind_cache";
-    textureNode.category = "manual";
+    textureNode.category = "graphics";
     textureNode.title = "Skip redundant GL texture binds";
     textureNode.description = "Experimental. Skips duplicate active-texture and texture-binding calls; disable this first if you see texture glitches.";
     textureNode.type = pl::modmenu::ConfigControlTypeV2::Toggle;
@@ -777,7 +878,7 @@ void refreshSettingsSchema() {
     pl::modmenu::ConfigNodeV2 bufferNode;
     bufferNode.id = "buffer_bind_cache";
     bufferNode.key = "buffer_bind_cache";
-    bufferNode.category = "manual";
+    bufferNode.category = "graphics";
     bufferNode.title = "Skip redundant GL array-buffer binds";
     bufferNode.description = "Experimental. Skips duplicate glBindBuffer calls for GL_ARRAY_BUFFER only; other buffer targets always pass through.";
     bufferNode.type = pl::modmenu::ConfigControlTypeV2::Toggle;
@@ -789,7 +890,7 @@ void refreshSettingsSchema() {
     pl::modmenu::ConfigNodeV2 vertexArrayNode;
     vertexArrayNode.id = "vertex_array_bind_cache";
     vertexArrayNode.key = "vertex_array_bind_cache";
-    vertexArrayNode.category = "manual";
+    vertexArrayNode.category = "graphics";
     vertexArrayNode.title = "Skip redundant GL vertex-array binds";
     vertexArrayNode.description = "Experimental. Skips duplicate glBindVertexArray calls with context and deletion invalidation.";
     vertexArrayNode.type = pl::modmenu::ConfigControlTypeV2::Toggle;
@@ -801,7 +902,7 @@ void refreshSettingsSchema() {
     pl::modmenu::ConfigNodeV2 framebufferNode;
     framebufferNode.id = "framebuffer_bind_cache";
     framebufferNode.key = "framebuffer_bind_cache";
-    framebufferNode.category = "manual";
+    framebufferNode.category = "graphics";
     framebufferNode.title = "Skip redundant GL framebuffer binds";
     framebufferNode.description = "Experimental. Tracks read and draw framebuffer bindings separately and invalidates on deletion/context changes.";
     framebufferNode.type = pl::modmenu::ConfigControlTypeV2::Toggle;
@@ -811,7 +912,7 @@ void refreshSettingsSchema() {
     schema.node(std::move(framebufferNode));
 
     addInfoNode(schema, "profile_policy", "automatic", "How the profile works",
-                "Balanced and Maximum FPS profiles enable only caches whose complete hook sets installed. This includes program, texture, array-buffer, vertex-array and framebuffer state caches. Maximum FPS also disables VSync; this can raise heat and battery use. Manual controls above always take priority.");
+                "Balanced and Maximum FPS profiles enable only supported graphics-state caches. Maximum FPS also disables VSync, which can raise heat and battery use. Arke compatibility mode forces these caches off. Manual cache toggles are also subject to those safety checks.");
 
     pl::modmenu::setConfigSchemaJson(ModuleId, schema.toJson());
 }
@@ -827,13 +928,24 @@ BedrockSodiumMod::BedrockSodiumMod()
     : mSelf(*ll::mod::NativeMod::current()) {}
 
 bool BedrockSodiumMod::load() {
-    mSelf.getLogger().info("Sodium+ 2.0.0 loaded for arm64-v8a / Minecraft 1.26.66");
+    mSelf.getLogger().info("Sodium+ 2.1.0 loaded for Android ARM64 / Minecraft 1.26.70");
     return true;
 }
 
 bool BedrockSodiumMod::enable() {
     detail::gMod.store(this, std::memory_order_release);
     detail::gModuleEnabled.store(true, std::memory_order_relaxed);
+
+    std::error_code filesystemError;
+    const auto modsDirectory = mSelf.getModDir().parent_path();
+    const bool arkeDetected =
+        std::filesystem::exists(modsDirectory / "arke", filesystemError) &&
+        !filesystemError;
+    detail::gArkeDetected.store(arkeDetected, std::memory_order_relaxed);
+    if (arkeDetected) {
+        mSelf.getLogger().warn(
+            "Arke detected: Sodium+ will keep redundant GL state-call caches disabled for shader compatibility");
+    }
 
     const bool registered = pl::modmenu::ModuleBuilder(
         std::string(detail::ModuleId), "Sodium+")
@@ -858,8 +970,9 @@ bool BedrockSodiumMod::enable() {
         mSelf.getLogger().warn("GL program-bind cache unavailable; it remains safely disabled");
     }
 
-    mSelf.getLogger().info("Sodium+ enabled; EGL present hook: {}",
-                           hooksReady ? "ready" : "unavailable");
+    mSelf.getLogger().info("Sodium+ enabled; EGL present hook: {}; Arke compatibility: {}",
+                           hooksReady ? "ready" : "unavailable",
+                           arkeDetected ? "active" : "not needed");
     return true;
 }
 
@@ -1122,8 +1235,10 @@ void BedrockSodiumMod::onPresent() {
         frameCount = 0;
     }
 
+    const int refreshMs = std::clamp(
+        detail::gHudRefreshMs.load(std::memory_order_relaxed), 250, 2000);
     if (lastOverlay.time_since_epoch().count() != 0 &&
-        now - lastOverlay < std::chrono::milliseconds(250)) {
+        now - lastOverlay < std::chrono::milliseconds(refreshMs)) {
         return;
     }
     lastOverlay = now;
@@ -1149,7 +1264,7 @@ void BedrockSodiumMod::refreshOverlay() {
     const bool framebufferCacheEnabled = detail::gFramebufferBindCache.load(std::memory_order_relaxed) &&
         detail::gFramebufferBindCacheReady.load(std::memory_order_relaxed);
     char overlayText[256]{};
-    if (fps > 0.0f) {
+    if (fps > 0.0f && detail::gShowGlStats.load(std::memory_order_relaxed)) {
         std::snprintf(overlayText, sizeof(overlayText),
                       "Sodium+ | %.0f FPS | %.2f ms | GL skips P/T/B/V/F: %llu/%llu/%llu/%llu/%llu | %s",
                       fps, frameMs, static_cast<unsigned long long>(programSkips),
@@ -1159,6 +1274,9 @@ void BedrockSodiumMod::refreshOverlay() {
                       static_cast<unsigned long long>(framebufferSkips),
                       (programCacheEnabled || textureCacheEnabled || bufferCacheEnabled ||
                        vertexArrayCacheEnabled || framebufferCacheEnabled) ? "cache:on" : "cache:off");
+    } else if (fps > 0.0f) {
+        std::snprintf(overlayText, sizeof(overlayText),
+                      "Sodium+ | %.0f FPS | %.2f ms", fps, frameMs);
     } else {
         std::snprintf(overlayText, sizeof(overlayText), "Sodium+ | measuring FPS...");
     }
