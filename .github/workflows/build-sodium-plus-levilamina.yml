@@ -240,7 +240,7 @@ jobs:
             - Windows x64: LeviLamina 26.60.x, Minecraft client 1.26.60.5; install the contents of sodium-plus-2.1.6-windows-x64-levilamina.zip in the LeviLamina mods directory.
 
             Render optimizations:
-            - Entity frustum culling uses Bedrock's active player-camera bounds checks. Shadow-camera passes and entity simulation remain untouched.
+            - Entity frustum culling is opt-in and off by default for FPS. Its actor-render hooks are installed only when enabled at startup; restart after changing the setting. Shadow-camera passes and entity simulation remain untouched.
             - Wall/terrain occlusion culling and block-entity culling are not included.
             - Android render hooks activate only when the matching native game symbols are exported and all required hooks install; otherwise they stay inactive.
 
