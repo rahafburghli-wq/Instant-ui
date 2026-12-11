@@ -1,4 +1,4 @@
-# Sodium+ 2.1.6 (ARM64 LeviPack)
+# Sodium+ 2.1.7 (ARM64 LeviPack)
 
 Native Bedrock/LeviLauncher performance mod with device-aware maximum-FPS profiles, editable manual settings, and optional render optimizations.
 
@@ -46,9 +46,7 @@ Instant UI overrides Bedrock's standard UI transition timing variables and loadi
 
 ## Limits
 
-**FPS-first default:** Entity frustum culling is off by default. It remains available as an optional toggle for entity-heavy scenes; checking every actor's bounds can cost more than it saves when only a few entities are visible.
-
-Sodium+ does not overclock the CPU/GPU, change Android's governor, bypass thermal limits, or change render distance. The optional entity feature is frustum culling only: it hooks `LevelRendererCamera::render`, classifies each camera with `getCameraType`, and skips an entity draw call only during the active player-camera pass when Bedrock reports the entity bounds outside that camera's frustum. Shadow and other camera passes are left untouched. Android uses the preloader RTTI/vtable resolver as a fallback if the game does not export the camera render or camera-type methods. It does not perform wall/terrain occlusion culling, does not cull block entities, and does not stop entity simulation. The graphics settings screen keeps the requested toggle separate from hook readiness and shows both hook status and the number of actor draws actually skipped. If required symbols/hooks cannot be resolved, the toggle remains independent of readiness and the status explicitly reports when culling is unavailable. VSync-off mode may increase heat, battery drain and frame-time variance. Stop using experimental GL caches if visual glitches or crashes appear.
+Sodium+ does not overclock the CPU/GPU, change Android's governor, bypass thermal limits, or change render distance. The optional entity feature is frustum culling only: it skips an entity draw call when Bedrock reports its bounds outside the active player-camera frustum. It does not perform wall/terrain occlusion culling, does not cull block entities, and does not stop entity simulation. Entity culling activates only when its required symbols and hooks resolve; otherwise it remains inactive. VSync-off mode may increase heat, battery drain and frame-time variance. Stop using experimental GL caches if visual glitches or crashes appear.
 
 No fixed memory offsets, server packet hooks, movement edits or gameplay automation are used.
 
@@ -59,12 +57,12 @@ No fixed memory offsets, server packet hooks, movement edits or gameplay automat
 - LeviLauncher Android native preloader
 - Android NDK 28.2.13676358 (r28c)
 
-GitHub Actions builds sodium-plus-2.1.6-arm64-v8a.levipack.
+GitHub Actions builds sodium-plus-2.1.7-arm64-v8a.levipack.
 
 ## Install and test
 
 1. Remove older Sodium+ versions from LeviLauncher.
-2. Import sodium-plus-2.1.6-arm64-v8a.levipack.
+2. Import sodium-plus-2.1.7-arm64-v8a.levipack.
 3. Enable Sodium+ and check the detected tier in its Automatic optimization category.
 4. Test identical world and render settings before/after; compare average FPS and frame-time, not only peak FPS.
 5. If texture issues appear, disable Skip redundant GL texture binds; if program/shader issues appear, disable Skip redundant GL program binds.
@@ -73,7 +71,7 @@ GitHub Actions builds sodium-plus-2.1.6-arm64-v8a.levipack.
 Real-device behavior still needs to be tested on your phone.
 
 
-## Graphics and HUD options (2.1.6)
+## Graphics and HUD options (2.1.7)
 
 - The Sodium+ FPS/frame-time overlay is off by default. Enable it in the HUD / UI optimizations category only when needed; this overlay is not the game's HUD.
 - The HUD refresh interval can be adjusted from 250 to 2000 ms. Higher values reduce overlay refresh work.

@@ -16,7 +16,6 @@
 
 #include <atomic>
 #include <cmath>
-#include <cstdint>
 #include <utility>
 
 namespace {
@@ -25,8 +24,7 @@ using ActorRenderBasic = void (ActorRenderDispatcher::*)(BaseActorRenderContext&
 using ActorRenderCamera = void (ActorRenderDispatcher::*)(
     BaseActorRenderContext&, Actor&, Vec3 const&, Vec3 const&, Vec2 const&, bool);
 
-std::atomic<bool> gEntityFrustumCullingEnabled{false};
-std::atomic<std::uint64_t> gEntityCulledDrawCalls{0};
+std::atomic<bool> gEntityFrustumCullingEnabled{true};
 thread_local LevelRendererCamera* tActivePlayerCamera = nullptr;
 
 struct CameraScope {
@@ -62,9 +60,7 @@ bool shouldSkipActor(ActorRenderDispatcher& dispatcher,
         halfExtent.y * halfExtent.y +
         halfExtent.z * halfExtent.z);
 
-    if (camera->cullerIsVisible(bounds.center(), radius)) return false;
-    gEntityCulledDrawCalls.fetch_add(1, std::memory_order_relaxed);
-    return true;
+    return !camera->cullerIsVisible(bounds.center(), radius);
 }
 
 LL_TYPE_INSTANCE_HOOK(
@@ -77,15 +73,6 @@ LL_TYPE_INSTANCE_HOOK(
     ViewRenderObject const& renderObject,
     IClientInstance& clientInstance
 ) {
-    // Avoid camera classification entirely while the optional feature is off.
-    if (!gEntityFrustumCullingEnabled.load(std::memory_order_relaxed)) {
-        origin(context, renderObject, clientInstance);
-        return;
-    }
-
-    // LevelRendererPlayer derives from LevelRendererCamera through
-    // LevelRendererCameraListeners, but shadow and other camera instances use
-    // the same base render method. Only establish a culling scope for Player.
     LevelRendererCamera* current =
         getCameraType() == LevelRendererCameraType::Player ? this : nullptr;
     CameraScope scope{current};
@@ -141,10 +128,6 @@ void unhookEntityCulling() {
 
 void SodiumPlusRenderOptimizationsSetSettings(bool entityFrustumCulling) {
     gEntityFrustumCullingEnabled.store(entityFrustumCulling, std::memory_order_release);
-}
-
-std::uint64_t SodiumPlusRenderOptimizationsGetCulledDrawCount() {
-    return gEntityCulledDrawCalls.load(std::memory_order_relaxed);
 }
 
 bool SodiumPlusRenderOptimizationsStart() {
