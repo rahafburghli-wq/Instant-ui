@@ -107,6 +107,16 @@ jobs:
           name: sodium-plus-windows-x64-levilamina
           path: dist
 
+      - name: Add the Android ARM64 LeviPack from Sodium+ 2.1.0
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          curl --fail --location --retry 3 \
+            "https://github.com/rahafburghli-wq/Instant-ui/releases/download/v2.1.0/sodium-plus-2.1.0-arm64-v8a.levipack" \
+            --output dist/sodium-plus-2.1.0-arm64-v8a.levipack
+          echo "273f4e81be5b2089ba1b848a9008d25edd11a616f67345d9cbe250d2fd634355  dist/sodium-plus-2.1.0-arm64-v8a.levipack" | sha256sum --check
+
       - name: Publish release
         uses: softprops/action-gh-release@v2
         with:
@@ -118,7 +128,9 @@ jobs:
           prerelease: false
           overwrite_files: true
           fail_on_unmatched_files: true
-          files: dist/sodium-plus-2.1.1-windows-x64-levilamina.zip
+          files: |
+            dist/sodium-plus-2.1.1-windows-x64-levilamina.zip
+            dist/sodium-plus-2.1.0-arm64-v8a.levipack
           body: |
             ## Sodium+ 2.1.1 — Windows x64 LeviLamina client
 
@@ -128,4 +140,4 @@ jobs:
 
             This is a native LeviLamina client mod. It is separate from the older Windows LeviLauncher Preloader package and the Android ARM64 package.
 
-            The Android ARM64 LeviLauncher package remains available from Sodium+ 2.1.0. Bedrock 1.26.70 is not claimed as supported by the current LeviLamina 26.60.x release.
+            Android ARM64 .levipack targets Bedrock 1.26.70 through LeviLauncher. Windows x64 LeviLamina targets LeviLamina 26.60.x and Minecraft 1.26.60.5; it is not claimed compatible with Bedrock 1.26.70.
