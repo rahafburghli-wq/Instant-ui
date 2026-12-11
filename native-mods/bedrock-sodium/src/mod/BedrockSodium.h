@@ -54,7 +54,6 @@ private:
     pl::memory::HookHandle mCameraRenderHook;
     pl::memory::HookHandle mEntityRenderBasicHook;
     pl::memory::HookHandle mEntityRenderCameraHook;
-    pl::memory::HookHandle mChunkMaterialLookupHook;
 
     std::atomic<bool> mModuleRegistered{false};
 };
