@@ -15,6 +15,9 @@ jobs:
     name: Attach Android LeviPack to existing v2.1.1 release
     runs-on: ubuntu-latest
     steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
       - name: Download and verify Android ARM64 LeviPack
         shell: bash
         run: |
