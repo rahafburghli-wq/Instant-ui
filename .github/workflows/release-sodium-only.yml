@@ -108,8 +108,8 @@ jobs:
             ## Sodium+ 2.1.0 for Minecraft Bedrock 1.26.70
 
             This release contains two separate platform packages:
-            - **Android ARM64:** \`sodium-plus-2.1.0-arm64-v8a.levipack\`
-            - **Windows GDK x64:** \`sodium-plus-2.1.0-windows-x64.mcmod\` (attached by the Windows build workflow)
+            - **Android ARM64:** `sodium-plus-2.1.0-arm64-v8a.levipack`
+            - **Windows GDK x64:** `sodium-plus-2.1.0-windows-x64.mcmod` (attached by the Windows build workflow)
 
             ### Android
             - Automatic profile scans manufacturer/model, SoC, RAM and CPU cores.
@@ -122,10 +122,10 @@ jobs:
             - Shared D3D12 state caches skip redundant pipeline/root-signature, primitive topology, viewport, scissor, blend-factor, stencil-reference and descriptor-heap calls.
             - Optional FPS/frame-time overlay and D3D12 skipped-call counters; both are off by default.
             - Arke detection disables D3D12 state caches for renderer compatibility.
-            - Windows options are edited in \`config.ini\` beside the DLL.
+            - Windows options are edited in `config.ini` beside the DLL.
 
             **Important limits:** The shared state caches can reduce repeated graphics-state setup during eligible HUD/menu passes. They do not remove vanilla HUD widgets, reduce vanilla HUD redraw frequency, skip HUD draw calls, or implement entity/block-entity visibility culling. Android and Windows use separate platform-specific graphics APIs and implementations.
 
-            Windows CI validates the x64 DLL and \`.mcmod\` package; live Minecraft GDK runtime testing is still required. Android CI validates ARM64 ELF, preloader registration, package contents and the Bedrock 1.26.70 manifest; real-device testing is still required.
+            Windows CI validates the x64 DLL and `.mcmod` package; live Minecraft GDK runtime testing is still required. Android CI validates ARM64 ELF, preloader registration, package contents and the Bedrock 1.26.70 manifest; real-device testing is still required.
 
             No Instant UI or Instant Inventory files are bundled.
