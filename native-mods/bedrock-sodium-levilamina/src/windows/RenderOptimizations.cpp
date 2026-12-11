@@ -97,6 +97,12 @@ LL_TYPE_INSTANCE_HOOK(
     ViewRenderObject const& renderObject,
     IClientInstance& clientInstance
 ) {
+    // Bypass camera classification entirely when the feature is not active.
+    if (!gEntityFrustumCullingEnabled.load(std::memory_order_relaxed)) {
+        origin(context, renderObject, clientInstance);
+        return;
+    }
+
     // LevelRendererPlayer derives from LevelRendererCamera through
     // LevelRendererCameraListeners, but shadow and other camera instances use
     // the same base render method. Only establish a culling scope for Player.
