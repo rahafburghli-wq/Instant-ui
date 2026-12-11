@@ -18,10 +18,17 @@ This changes UI animation timing only. It does not shorten world loading, networ
 
 Source: native-mods/bedrock-sodium/
 
-GitHub Actions builds sodium-plus-2.0.1-arm64-v8a.levipack for ARM64 and Bedrock 1.26.70. The device scan selects Maximum FPS, Balanced or Conservative based on reported memory and cores. Manual settings remain editable and override subsequent scans until reset.
+GitHub Actions builds sodium-plus-2.1.0-arm64-v8a.levipack for ARM64 and Bedrock 1.26.70. The device scan selects Maximum FPS, Balanced or Conservative based on reported memory and cores. Manual settings remain editable and override subsequent scans until reset.
 
 This v2 release restores the Sodium+ 1.3.1 code snapshot from immediately before entity and block-entity render-distance controls were added. It does not include the later FrameGen, terrain LOD/fog, RAM/stutter guard or Android performance-hint experiments.
 
 The redundant GL state caches are experimental and only enabled if their complete EGL/GL hook sets install. Compare frame-time and watch for texture/rendering glitches. VSync-off mode can increase heat and battery use.
 
 This is a native Bedrock optimization layer inspired by Sodium, not the Java Edition Sodium renderer port. It does not overclock hardware, alter thermal limits, or replace Bedrock's chunk renderer.
+
+
+## Sodium+ 2.1.0 graphics / HUD safety
+
+The FPS HUD now starts off, has a configurable 250–2000 ms refresh interval, and its GL counters are optional. The graphics master switch controls redundant GL state-call culling only; it does not cull entities or block entities. When an `mods/arke` directory is detected, Sodium+ automatically keeps its GL state caches disabled.
+
+The current ARM64 build is Android-only. A native Windows x64 port requires separate LeviLamina and Direct3D 12 rendering integration; a Windows DLL is not interchangeable with this Android library.
