@@ -1,4 +1,4 @@
-# Sodium+ 2.1.5 (ARM64 LeviPack)
+# Sodium+ 2.1.6 (ARM64 LeviPack)
 
 Native Bedrock/LeviLauncher performance mod with device-aware maximum-FPS profiles, editable manual settings, and optional render optimizations.
 
@@ -57,12 +57,12 @@ No fixed memory offsets, server packet hooks, movement edits or gameplay automat
 - LeviLauncher Android native preloader
 - Android NDK 28.2.13676358 (r28c)
 
-GitHub Actions builds sodium-plus-2.1.5-arm64-v8a.levipack.
+GitHub Actions builds sodium-plus-2.1.6-arm64-v8a.levipack.
 
 ## Install and test
 
 1. Remove older Sodium+ versions from LeviLauncher.
-2. Import sodium-plus-2.1.5-arm64-v8a.levipack.
+2. Import sodium-plus-2.1.6-arm64-v8a.levipack.
 3. Enable Sodium+ and check the detected tier in its Automatic optimization category.
 4. Test identical world and render settings before/after; compare average FPS and frame-time, not only peak FPS.
 5. If texture issues appear, disable Skip redundant GL texture binds; if program/shader issues appear, disable Skip redundant GL program binds.
@@ -71,7 +71,7 @@ GitHub Actions builds sodium-plus-2.1.5-arm64-v8a.levipack.
 Real-device behavior still needs to be tested on your phone.
 
 
-## Graphics and HUD options (2.1.5)
+## Graphics and HUD options (2.1.6)
 
 - The Sodium+ FPS/frame-time overlay is off by default. Enable it in the HUD / UI optimizations category only when needed; this overlay is not the game's HUD.
 - The HUD refresh interval can be adjusted from 250 to 2000 ms. Higher values reduce overlay refresh work.
