@@ -12,6 +12,7 @@
 #include <cwctype>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
 #include <mutex>
 #include <shared_mutex>
 #include <sstream>
@@ -95,6 +96,9 @@ FactoryCreateSwapChainForCoreWindowFn gOriginalCreateSwapChainForCoreWindow{};
 FactoryCreateSwapChainForCompositionFn gOriginalCreateSwapChainForComposition{};
 SwapChainPresentFn gOriginalPresent{};
 SwapChainPresent1Fn gOriginalPresent1{};
+
+HRESULT STDMETHODCALLTYPE swapChainPresentDetour(IDXGISwapChain*, UINT, UINT);
+HRESULT STDMETHODCALLTYPE swapChainPresent1Detour(IDXGISwapChain1*, UINT, UINT, const DXGI_PRESENT_PARAMETERS*);
 
 std::atomic<void*> gPrimarySwapChain{nullptr};
 std::atomic<std::int64_t> gLastPresentNs{0};
@@ -554,6 +558,25 @@ void recordFrame() {
 HRESULT STDMETHODCALLTYPE swapChainPresentDetour(
     IDXGISwapChain* self, UINT syncInterval, UINT flags) {
     if (!gOriginalPresent) return DXGI_ERROR_INVALID_CALL;
+    (void)self;
+    recordFrame();
+    const UINT interval = gDisableVsync.load(std::memory_order_relaxed) ? 0U : syncInterval;
+    return gOriginalPresent(self, interval, flags);
+}
+
+HRESULT STDMETHODCALLTYPE swapChainPresent1Detour(
+    IDXGISwapChain1* self, UINT syncInterval, UINT flags,
+    const DXGI_PRESENT_PARAMETERS* parameters) {
+    if (!gOriginalPresent1) return DXGI_ERROR_INVALID_CALL;
+    (void)self;
+    recordFrame();
+    const UINT interval = gDisableVsync.load(std::memory_order_relaxed) ? 0U : syncInterval;
+    return gOriginalPresent1(self, interval, flags, parameters);
+}
+
+HRESULT STDMETHODCALLTYPE swapChainPresentDetour(
+    IDXGISwapChain* self, UINT syncInterval, UINT flags) {
+    if (!gOriginalPresent) return DXGI_ERROR_INVALID_CALL;
     void* primary = gPrimarySwapChain.load(std::memory_order_relaxed);
     if (!primary || primary == self) recordFrame();
     const UINT interval = gDisableVsync.load(std::memory_order_relaxed) ? 0U : syncInterval;
@@ -804,12 +827,6 @@ DWORD WINAPI initializeThreadProc(void*) {
 }
 
 } // namespace
-
-HRESULT STDMETHODCALLTYPE swapChainPresentDetour(
-    IDXGISwapChain* self, UINT syncInterval, UINT flags);
-HRESULT STDMETHODCALLTYPE swapChainPresent1Detour(
-    IDXGISwapChain1* self, UINT syncInterval, UINT flags,
-    const DXGI_PRESENT_PARAMETERS* parameters);
 
 BOOL WINAPI DllMain(HINSTANCE instance, DWORD reason, LPVOID) {
     if (reason == DLL_PROCESS_ATTACH) {
