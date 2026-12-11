@@ -182,7 +182,7 @@ std::atomic<std::uint64_t> gSkippedDescriptorHeapCalls{0};
 
 HWND gOverlayWindow = nullptr;
 std::mutex gHudTextMutex;
-std::wstring gHudText = L"Sodium+ 2.1.5 | Waiting for frames";
+std::wstring gHudText = L"Sodium+ 2.1.6 | Waiting for frames";
 
 std::int64_t nowNs() {
     return std::chrono::duration_cast<std::chrono::nanoseconds>(
@@ -282,7 +282,7 @@ void writeDefaultConfig() {
          << L"optimize_hud_ui_state_calls=1\n"
          << L"vsync_manual_override=0\n"
          << L"disable_vsync=0\n"
-         << L"entity_frustum_culling=1\n"
+         << L"entity_frustum_culling=0\n"
          << L"hud_enabled=0\n"
          << L"hud_show_state_stats=0\n"
          << L"hud_refresh_ms=500\n";
@@ -310,7 +310,7 @@ void reloadConfig() {
     bool disableVsync = gDisableVsync.load(std::memory_order_relaxed);
     bool hudEnabled = gHudEnabled.load(std::memory_order_relaxed);
     bool hudShowStateStats = gHudShowStateStats.load(std::memory_order_relaxed);
-    bool entityFrustumCulling = true;
+    bool entityFrustumCulling = false;
     int refresh = gHudRefreshMs.load(std::memory_order_relaxed);
 
     bool sawHudUiSetting = false;
@@ -1029,7 +1029,7 @@ void refreshHudText() {
     std::wostringstream text;
     text.setf(std::ios::fixed);
     text.precision(1);
-    text << L"Sodium+ 2.1.5   " << gFramesPerSecond.load(std::memory_order_relaxed)
+    text << L"Sodium+ 2.1.6   " << gFramesPerSecond.load(std::memory_order_relaxed)
          << L" FPS   " << gFrameTimeMs.load(std::memory_order_relaxed) << L" ms";
     if (gHudShowStateStats.load(std::memory_order_relaxed)) {
         const auto pso = gSkippedPipelineStateCalls.load(std::memory_order_relaxed);
@@ -1228,7 +1228,7 @@ void installModuleHooks() {
 }
 
 DWORD WINAPI initializeThreadProc(void*) {
-    logLine(L"Sodium+ 2.1.5 LeviLamina Windows x64 client loaded.");
+    logLine(L"Sodium+ 2.1.6 LeviLamina Windows x64 client loaded.");
     writeDefaultConfig();
     scanWindowsPerformanceProfile();
 
