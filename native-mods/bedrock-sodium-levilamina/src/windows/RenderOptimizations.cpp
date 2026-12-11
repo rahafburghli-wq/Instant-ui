@@ -162,6 +162,13 @@ std::uint64_t SodiumPlusRenderOptimizationsGetCulledDrawCount() {
 }
 
 bool SodiumPlusRenderOptimizationsStart() {
+    // Keep actor-render detours out of the normal FPS-first path. A user who
+    // opts in must restart so the hooks can be installed during initialization.
+    if (!gEntityFrustumCullingEnabled.load(std::memory_order_acquire)) {
+        unhookEntityCulling();
+        return false;
+    }
+
     // Associate actor draws with the active player camera. Shadow cameras are excluded.
     gCameraHookInstalled = SodiumPlusPlayerCameraRenderHook::hook() == 0;
     gActorBasicHookInstalled = SodiumPlusActorRenderBasicHook::hook() == 0;
