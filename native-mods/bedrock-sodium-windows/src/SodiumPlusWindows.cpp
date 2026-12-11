@@ -174,9 +174,10 @@ void writeDefaultConfig() {
         return;
     }
     file << L"# Sodium+ Windows GDK settings. Close Minecraft before editing.\n"
+         << L"# Shared D3D12 state caching can also reduce HUD/menu setup overhead.\n"
+         << L"# This is global state-call deduplication, not HUD draw-call skipping.\n"
+         << L"optimize_hud_ui_state_calls=1\n"
          << L"disable_vsync=0\n"
-         << L"skip_redundant_pipeline_state=0\n"
-         << L"skip_redundant_root_signature=0\n"
          << L"hud_enabled=0\n"
          << L"hud_refresh_ms=500\n";
 }
@@ -191,6 +192,8 @@ void reloadConfig() {
     bool disableVsync = gDisableVsync.load(std::memory_order_relaxed);
     bool skipPipeline = previousSkipPipeline;
     bool skipRoot = previousSkipRoot;
+    bool hudUiOptimization = previousSkipPipeline && previousSkipRoot;
+    bool hasHudUiOptimizationSetting = false;
     bool hudEnabled = gHudEnabled.load(std::memory_order_relaxed);
     int refresh = gHudRefreshMs.load(std::memory_order_relaxed);
 
@@ -204,12 +207,22 @@ void reloadConfig() {
         const auto value = trim(line.substr(equals + 1));
 
         if (key == L"disable_vsync") disableVsync = parseBool(value, disableVsync);
+        else if (key == L"optimize_hud_ui_state_calls") {
+            hudUiOptimization = parseBool(value, hudUiOptimization);
+            hasHudUiOptimizationSetting = true;
+        }
+        // Backward compatibility for earlier config.ini files.
         else if (key == L"skip_redundant_pipeline_state") skipPipeline = parseBool(value, skipPipeline);
         else if (key == L"skip_redundant_root_signature") skipRoot = parseBool(value, skipRoot);
         else if (key == L"hud_enabled") hudEnabled = parseBool(value, hudEnabled);
         else if (key == L"hud_refresh_ms") {
             try { refresh = std::clamp(std::stoi(value), 250, 2000); } catch (...) {}
         }
+    }
+
+    if (hasHudUiOptimizationSetting) {
+        skipPipeline = hudUiOptimization;
+        skipRoot = hudUiOptimization;
     }
 
     const bool arkePresent = gArkeDetected.load(std::memory_order_relaxed);
