@@ -194,7 +194,7 @@ LL_TYPE_INSTANCE_HOOK(
     SodiumPlusTerrainMaterialDestroyHook,
     ll::memory::HookPriority::Highest,
     TerrainMaterialVariationManager,
-    &TerrainMaterialVariationManager::~TerrainMaterialVariationManager,
+    &TerrainMaterialVariationManager::$dtor,
     void
 ) {
     invalidateMaterialLookupCaches();
