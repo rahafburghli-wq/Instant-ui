@@ -4,7 +4,7 @@ Windows x64 client mod for LeviLamina 26.60.x, targeting Minecraft client 1.26.6
 
 ## Features
 - D3D12 command-list state caching for repeated pipeline, root-signature, topology, viewport, scissor, blend, stencil and descriptor-heap calls.
-- Entity frustum culling hooks `LevelRendererPlayer::render` (the actual player-camera override), then uses each actor renderer's bounds and the active player camera's sphere culler; shadow-camera passes are excluded, and entity simulation is never skipped. The config setting is independent of hook readiness. When the FPS HUD's state-statistics option is enabled, it also displays the total number of actor draw calls actually skipped.
+- Entity frustum culling hooks `LevelRendererCamera::render` and checks `getCameraType()` so only the Player-camera pass can skip actors. It uses each actor renderer's bounds and the active player camera's sphere culler; shadow-camera passes are excluded, and entity simulation is never skipped. The config setting is independent of hook readiness. When the FPS HUD's state-statistics option is enabled, it also displays the total number of actor draw calls actually skipped.
 - Automatic Windows profile based on physical RAM and logical processor count.
 - Optional VSync change for the Maximum FPS profile unless manually overridden.
 - Optional click-through FPS/frame-time overlay, disabled by default.
