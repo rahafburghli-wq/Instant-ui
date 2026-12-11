@@ -90,7 +90,7 @@ LL_TYPE_INSTANCE_HOOK(
     SodiumPlusPlayerCameraRenderHook,
     ll::memory::HookPriority::High,
     LevelRendererCamera,
-    &LevelRendererCamera::render,
+    &LevelRendererCamera::$render,
     void,
     BaseActorRenderContext& context,
     ViewRenderObject const& renderObject,
