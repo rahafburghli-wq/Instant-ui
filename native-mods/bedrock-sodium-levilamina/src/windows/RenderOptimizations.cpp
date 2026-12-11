@@ -25,7 +25,7 @@ using ActorRenderBasic = void (ActorRenderDispatcher::*)(BaseActorRenderContext&
 using ActorRenderCamera = void (ActorRenderDispatcher::*)(
     BaseActorRenderContext&, Actor&, Vec3 const&, Vec3 const&, Vec2 const&, bool);
 
-std::atomic<bool> gEntityFrustumCullingEnabled{true};
+std::atomic<bool> gEntityFrustumCullingEnabled{false};
 std::atomic<std::uint64_t> gEntityCulledDrawCalls{0};
 thread_local LevelRendererCamera* tActivePlayerCamera = nullptr;
 
@@ -77,6 +77,12 @@ LL_TYPE_INSTANCE_HOOK(
     ViewRenderObject const& renderObject,
     IClientInstance& clientInstance
 ) {
+    // Avoid camera classification entirely while the optional feature is off.
+    if (!gEntityFrustumCullingEnabled.load(std::memory_order_relaxed)) {
+        origin(context, renderObject, clientInstance);
+        return;
+    }
+
     // LevelRendererPlayer derives from LevelRendererCamera through
     // LevelRendererCameraListeners, but shadow and other camera instances use
     // the same base render method. Only establish a culling scope for Player.
