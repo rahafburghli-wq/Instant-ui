@@ -8,7 +8,7 @@
 #include <mc/client/renderer/actor/ActorRenderDispatcher.h>
 #include <mc/client/renderer/actor/ActorRenderer.h>
 #include <mc/client/renderer/game/LevelRendererCamera.h>
-#include <mc/client/renderer/game/LevelRendererPlayer.h>
+#include <mc/client/renderer/game/LevelRendererCameraType.h>
 #include <mc/deps/core/math/Vec2.h>
 #include <mc/deps/core/math/Vec3.h>
 #include <mc/world/actor/Actor.h>
@@ -70,18 +70,19 @@ bool shouldSkipActor(ActorRenderDispatcher& dispatcher,
 LL_TYPE_INSTANCE_HOOK(
     SodiumPlusPlayerCameraRenderHook,
     ll::memory::HookPriority::High,
-    LevelRendererPlayer,
-    &LevelRendererPlayer::$render,
+    LevelRendererCamera,
+    &LevelRendererCamera::$render,
     void,
     BaseActorRenderContext& context,
     ViewRenderObject const& renderObject,
     IClientInstance& clientInstance
 ) {
-    // The player camera overrides the base virtual render method. Hooking
-    // LevelRendererCamera::render misses this path after virtual dispatch.
-    // This hook is specific to LevelRendererPlayer, so its active camera is
-    // unambiguously the gameplay camera (shadow cameras use another class).
-    CameraScope scope{static_cast<LevelRendererCamera*>(this)};
+    // LevelRendererPlayer derives from LevelRendererCamera through
+    // LevelRendererCameraListeners, but shadow and other camera instances use
+    // the same base render method. Only establish a culling scope for Player.
+    LevelRendererCamera* current =
+        getCameraType() == LevelRendererCameraType::Player ? this : nullptr;
+    CameraScope scope{current};
     origin(context, renderObject, clientInstance);
 }
 
