@@ -46,7 +46,6 @@ using ActorRenderCameraFn = void (*)(void*, void*, void*, const void*, const voi
 using ActorGetAabbFn = const void* (*)(const void*);
 using CameraIsAabbVisibleFn = bool (*)(const void*, const void*, bool);
 using CameraGetTypeFn = std::uint8_t (*)(const void*);
-using TerrainGetMaterialFn = const void* (*)(const void*, const void*, std::uint8_t);
 
 constexpr std::string_view ModuleId = "bedrock_sodium.main";
 
@@ -87,10 +86,7 @@ std::atomic<float> gFps{0.0f};
 std::atomic<float> gFrameMilliseconds{0.0f};
 
 std::atomic<bool> gEntityFrustumCullingEnabled{true};
-std::atomic<bool> gChunkMaterialCacheEnabled{true};
 std::atomic<bool> gEntityCullingReady{false};
-std::atomic<bool> gChunkMaterialCacheReady{false};
-std::atomic<std::uint64_t> gRenderOptimizationFrame{1};
 thread_local void* tActivePlayerCamera{};
 
 void *gOriginalSwapBuffers{};
@@ -116,7 +112,6 @@ void *gOriginalActorRenderCamera{};
 void *gOriginalActorGetAabb{};
 void *gOriginalCameraIsAabbVisible{};
 void *gOriginalCameraGetType{};
-void *gOriginalTerrainGetMaterial{};
 
 struct ProgramCache {
     EGLContext context{EGL_NO_CONTEXT};
@@ -250,50 +245,11 @@ void actorRenderCameraDetour(void* self, void* context, void* actor,
     original(self, context, actor, cameraTarget, position, rotation, ignoreLighting);
 }
 
-struct MaterialLookupEntry {
-    const void* manager{};
-    const void* layer{};
-    std::uint8_t lod{};
-    const void* material{};
-};
-thread_local std::array<MaterialLookupEntry, 64> tMaterialLookupCache{};
-thread_local std::uint64_t tMaterialLookupEpoch{};
-thread_local std::size_t tMaterialLookupCursor{};
-
-const void* terrainGetMaterialDetour(const void* manager, const void* layer, std::uint8_t lod) {
-    const auto original = functionFrom<TerrainGetMaterialFn>(gOriginalTerrainGetMaterial);
-    if (!original) return nullptr;
-    if (!gModuleEnabled.load(std::memory_order_relaxed) ||
-        !gChunkMaterialCacheEnabled.load(std::memory_order_relaxed) ||
-        !gChunkMaterialCacheReady.load(std::memory_order_acquire)) {
-        return original(manager, layer, lod);
-    }
-
-    const auto epoch = gRenderOptimizationFrame.load(std::memory_order_acquire);
-    if (epoch != tMaterialLookupEpoch) {
-        tMaterialLookupCache.fill({});
-        tMaterialLookupEpoch = epoch;
-        tMaterialLookupCursor = 0;
-    }
-    for (const auto& entry : tMaterialLookupCache) {
-        if (entry.manager == manager && entry.layer == layer &&
-            entry.lod == lod && entry.material) return entry.material;
-    }
-
-    const void* material = original(manager, layer, lod);
-    if (material) {
-        auto& slot = tMaterialLookupCache[tMaterialLookupCursor++ % tMaterialLookupCache.size()];
-        slot = MaterialLookupEntry{manager, layer, lod, material};
-    }
-    return material;
-}
-
 void installBedrockRenderOptimizations(BedrockSodiumMod& mod,
                                        void* gameLibrary,
                                        pl::memory::HookHandle& cameraHook,
                                        pl::memory::HookHandle& basicActorHook,
-                                       pl::memory::HookHandle& cameraActorHook,
-                                       pl::memory::HookHandle& materialHook) {
+                                       pl::memory::HookHandle& cameraActorHook) {
     const auto cameraRender = findGameSymbol(
         gameLibrary,
         "_ZN19LevelRendererCamera6renderER22BaseActorRenderContextRK16ViewRenderObjectR15IClientInstance");
@@ -306,8 +262,6 @@ void installBedrockRenderOptimizations(BedrockSodiumMod& mod,
     const auto actorGetAabb = findGameSymbol(gameLibrary, "_ZNK5Actor7getAABBEv");
     const auto cameraIsAabbVisible = findGameSymbol(
         gameLibrary, "_ZNK19LevelRendererCamera13isAABBVisibleERK4AABBb");
-    const auto terrainGetMaterial = findGameSymbol(
-        gameLibrary, "_ZNK31TerrainMaterialVariationManager11getMaterialERK12TerrainLayer15TerrainLayerLOD");
 
     const bool entitySymbolsReady = cameraRender && cameraType && actorRenderBasic &&
         actorRenderCamera && actorGetAabb && cameraIsAabbVisible;
@@ -343,21 +297,7 @@ void installBedrockRenderOptimizations(BedrockSodiumMod& mod,
             "Entity frustum culling unavailable: required Bedrock render symbols were not exported by this game build.");
     }
 
-    if (terrainGetMaterial) {
-        materialHook = pl::memory::HookHandle(
-            const_cast<void*>(terrainGetMaterial), reinterpret_cast<void*>(&terrainGetMaterialDetour),
-            &gOriginalTerrainGetMaterial);
-    }
-    const bool materialReady = materialHook.installed();
-    gChunkMaterialCacheReady.store(materialReady, std::memory_order_release);
-    if (!materialReady) {
-        materialHook.reset();
-        mod.getSelf().getLogger().warn(
-            "Chunk material lookup cache unavailable: TerrainMaterialVariationManager::getMaterial was not exported.");
-    } else {
-        mod.getSelf().getLogger().info(
-            "Chunk material lookup cache is ready; results are cached per rendering frame.");
-    }
+
 }
 
 EGLBoolean swapBuffersDetour(EGLDisplay display, EGLSurface surface) {
@@ -383,7 +323,6 @@ EGLBoolean swapBuffersDetour(EGLDisplay display, EGLSurface surface) {
         mod->onPresent();
     }
     const EGLBoolean result = original(display, surface);
-    if (result == EGL_TRUE) gRenderOptimizationFrame.fetch_add(1, std::memory_order_acq_rel);
     return result;
 }
 
@@ -445,6 +384,13 @@ EGLBoolean destroyContextDetour(EGLDisplay display, EGLContext context) {
     return result;
 }
 
+EGLContext trackedCurrentContext() {
+    if (tCurrentEglContext != EGL_NO_CONTEXT) return tCurrentEglContext;
+    const EGLContext current = eglGetCurrentContext();
+    if (current != EGL_NO_CONTEXT) tCurrentEglContext = current;
+    return current;
+}
+
 int textureTargetIndex(GLenum target) {
     switch (target) {
         case GL_TEXTURE_2D: return 0;
@@ -460,7 +406,7 @@ bool textureCacheRequested() {
            gTextureBindCacheReady.load(std::memory_order_acquire);
 }
 void resetTextureCacheForCurrentContext() {
-    const EGLContext context = eglGetCurrentContext();
+    const EGLContext context = trackedCurrentContext();
     if (context == EGL_NO_CONTEXT) {
         tTextureCache.contextValid = false;
         tTextureCache.activeUnitValid = false;
@@ -505,7 +451,7 @@ void activeTextureDetour(GLenum texture) {
         tTextureCache.activeUnitValid = false; original(texture); return;
     }
     if (tTextureCache.activeUnitValid && tTextureCache.activeUnit == unit) {
-        gSkippedTextureCalls.fetch_add(1, std::memory_order_relaxed); return;
+        if (gShowGlStats.load(std::memory_order_relaxed)) gSkippedTextureCalls.fetch_add(1, std::memory_order_relaxed); return;
     }
     original(texture);
     tTextureCache.activeUnit = unit;
@@ -523,7 +469,7 @@ void bindTextureDetour(GLenum target, GLuint texture) {
     const auto unit = static_cast<std::size_t>(tTextureCache.activeUnit);
     const auto targetSlot = static_cast<std::size_t>(targetIndex);
     if (tTextureCache.valid[unit][targetSlot] && tTextureCache.bindings[unit][targetSlot] == texture) {
-        gSkippedTextureCalls.fetch_add(1, std::memory_order_relaxed); return;
+        if (gShowGlStats.load(std::memory_order_relaxed)) gSkippedTextureCalls.fetch_add(1, std::memory_order_relaxed); return;
     }
     original(target, texture);
     tTextureCache.bindings[unit][targetSlot] = texture;
@@ -602,7 +548,7 @@ void bindBufferDetour(GLenum target, GLuint buffer) {
         return;
     }
     if (tArrayBufferCache.value == buffer) {
-        gSkippedBufferCalls.fetch_add(1, std::memory_order_relaxed);
+        if (gShowGlStats.load(std::memory_order_relaxed)) gSkippedBufferCalls.fetch_add(1, std::memory_order_relaxed);
         return;
     }
     original(target, buffer);
@@ -633,7 +579,7 @@ void bindVertexArrayDetour(GLuint array) {
         return;
     }
     if (tVertexArrayCache.value == array) {
-        gSkippedVertexArrayCalls.fetch_add(1, std::memory_order_relaxed);
+        if (gShowGlStats.load(std::memory_order_relaxed)) gSkippedVertexArrayCalls.fetch_add(1, std::memory_order_relaxed);
         return;
     }
     original(array);
@@ -678,7 +624,7 @@ void bindFramebufferDetour(GLenum target, GLuint framebuffer) {
         redundant = tFramebufferCache.read == framebuffer;
     }
     if (redundant) {
-        gSkippedFramebufferCalls.fetch_add(1, std::memory_order_relaxed);
+        if (gShowGlStats.load(std::memory_order_relaxed)) gSkippedFramebufferCalls.fetch_add(1, std::memory_order_relaxed);
         return;
     }
     original(target, framebuffer);
@@ -722,7 +668,7 @@ void useProgramDetour(GLuint program) {
     const std::uint64_t epoch = gContextEpoch.load(std::memory_order_relaxed);
     if (tProgramCache.valid && tProgramCache.context == context &&
         tProgramCache.epoch == epoch && tProgramCache.program == program) {
-        gSkippedProgramBinds.fetch_add(1, std::memory_order_relaxed);
+        if (gShowGlStats.load(std::memory_order_relaxed)) gSkippedProgramBinds.fetch_add(1, std::memory_order_relaxed);
         return;
     }
 
@@ -830,8 +776,6 @@ void onConfigChanged(std::string_view, std::string_view key,
         invalidateGlStateCaches();
     } else if (key == "entity_frustum_culling") {
         gEntityFrustumCullingEnabled.store(enabled, std::memory_order_release);
-    } else if (key == "chunk_material_cache") {
-        gChunkMaterialCacheEnabled.store(enabled, std::memory_order_release);
     } else if (key == "disable_vsync") {
         gManualVsyncOverride.store(true, std::memory_order_relaxed);
         gDisableVsync.store(enabled, std::memory_order_relaxed);
@@ -922,7 +866,7 @@ void refreshSettingsSchema() {
     schema.category("automatic", "Automatic optimization",
                     "Detects your Android device and selects a safe performance profile.")
           .category("graphics", "Graphics optimizations",
-                    "Controls renderer optimizations. Entity frustum culling and chunk material lookup caching activate only when the matching Bedrock symbols and hooks are available.")
+                    "Controls optional entity frustum culling. It activates only when all required Bedrock renderer symbols and hooks are available.")
           .category("hud", "HUD / UI optimizations",
                     "Shared GL state caching can reduce repeated state setup in HUD and menus as well as the rest of the renderer. It does not skip HUD widgets or redraws.")
           .defaultCategory("automatic");
@@ -1061,27 +1005,9 @@ void refreshSettingsSchema() {
     entityCullNode.hasCurrentValue = true;
     schema.node(std::move(entityCullNode));
 
-    pl::modmenu::ConfigNodeV2 chunkCacheNode;
-    chunkCacheNode.id = "chunk_material_cache";
-    chunkCacheNode.key = "chunk_material_cache";
-    chunkCacheNode.category = "graphics";
-    chunkCacheNode.title = "Chunk material lookup cache";
-    chunkCacheNode.description = gChunkMaterialCacheReady.load(std::memory_order_acquire)
-        ? "Caches repeated terrain material lookups for the current render frame; invalidated on every frame boundary."
-        : "Unavailable on this game binary: TerrainMaterialVariationManager::getMaterial was not exported or its hook failed.";
-    chunkCacheNode.type = pl::modmenu::ConfigControlTypeV2::Toggle;
-    chunkCacheNode.defaultValue = "true";
-    chunkCacheNode.currentValue =
-        (gChunkMaterialCacheEnabled.load(std::memory_order_relaxed) &&
-         gChunkMaterialCacheReady.load(std::memory_order_acquire)) ? "true" : "false";
-    chunkCacheNode.hasCurrentValue = true;
-    schema.node(std::move(chunkCacheNode));
-
     addInfoNode(schema, "entity_culling_status", "graphics", "Render optimization status",
         std::string("Entity frustum culling: ") +
-        (gEntityCullingReady.load(std::memory_order_acquire) ? "hook ready" : "unavailable") +
-        " | Chunk material cache: " +
-        (gChunkMaterialCacheReady.load(std::memory_order_acquire) ? "hook ready" : "unavailable"));
+        (gEntityCullingReady.load(std::memory_order_acquire) ? "hook ready" : "unavailable"));
 
     addInfoNode(schema, "shader_compatibility", "graphics", "Shader-mod compatibility",
                 gArkeDetected.load(std::memory_order_relaxed)
@@ -1373,7 +1299,7 @@ bool BedrockSodiumMod::installHooks() {
     }
     detail::installBedrockRenderOptimizations(
         *this, mMinecraftLibrary, mCameraRenderHook, mEntityRenderBasicHook,
-        mEntityRenderCameraHook, mChunkMaterialLookupHook);
+        mEntityRenderCameraHook);
 
     const bool contextHooksReady = mMakeCurrentHook.installed() && mDestroyContextHook.installed();
     const bool programCacheHooksReady = contextHooksReady && mUseProgramHook.installed() &&
@@ -1400,12 +1326,10 @@ bool BedrockSodiumMod::installHooks() {
 }
 
 void BedrockSodiumMod::removeHooks() {
-    mChunkMaterialLookupHook.reset();
     mEntityRenderCameraHook.reset();
     mEntityRenderBasicHook.reset();
     mCameraRenderHook.reset();
     detail::gEntityCullingReady.store(false, std::memory_order_release);
-    detail::gChunkMaterialCacheReady.store(false, std::memory_order_release);
     detail::tActivePlayerCamera = nullptr;
     mSwapBuffersHook.reset();
     mSwapIntervalHook.reset();
