@@ -75,7 +75,7 @@ Real-device behavior still needs to be tested on your phone.
 
 - The Sodium+ FPS/frame-time overlay is off by default. Enable it in the HUD / UI optimizations category only when needed; this overlay is not the game's HUD.
 - The HUD refresh interval can be adjusted from 250 to 2000 ms. Higher values reduce overlay refresh work.
-- GL skip counters are optional and off by default.
+- GL skip counters are optional and off by default; they only increment while the Sodium+ FPS overlay and its statistics toggle are both enabled.
 - The "Optimize HUD / UI graphics state" switch enables the same shared GL state caches for HUD/menu and world rendering: duplicate GL program, texture, array-buffer, vertex-array and framebuffer state changes are skipped when their complete hook sets are available. It does not reduce vanilla HUD widget draw count or redraw frequency and is not entity culling.
 - Entity frustum culling uses runtime-resolved Bedrock symbols and stays inactive if its complete hook set cannot be installed. It still needs live-device verification on Android 1.26.70.
 - If an `mods/arke` directory is present beside Sodium+ in the mods directory, Sodium+ disables all redundant GL state-call caches to reduce shader-renderer conflicts. The guard is automatic; manual cache switches cannot override it.
