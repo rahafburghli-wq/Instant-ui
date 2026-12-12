@@ -1866,11 +1866,13 @@ bool BedrockSodiumMod::installHooks() {
             &detail::gOriginalSwapBuffers);
     }
 
-    void *swapInterval = dlsym(mEglLibrary, "eglSwapInterval");
-    if (swapInterval) {
-        mSwapIntervalHook = pl::memory::HookHandle(
-            swapInterval, reinterpret_cast<void *>(&detail::swapIntervalDetour),
-            &detail::gOriginalSwapInterval);
+    if (!detail::renderCompanionPresent()) {
+        void *swapInterval = dlsym(mEglLibrary, "eglSwapInterval");
+        if (swapInterval) {
+            mSwapIntervalHook = pl::memory::HookHandle(
+                swapInterval, reinterpret_cast<void *>(&detail::swapIntervalDetour),
+                &detail::gOriginalSwapInterval);
+        }
     }
 
     if (!detail::renderCompanionPresent()) {
@@ -1903,12 +1905,20 @@ bool BedrockSodiumMod::installHooks() {
     if (!renderScaleHooksReady) {
         detail::gAdaptiveResolution.store(false, std::memory_order_relaxed);
         detail::gRenderScalePercent.store(100, std::memory_order_relaxed);
-        mSelf.getLogger().warn(
-            "Adaptive resolution unavailable: EGL surface and native-window hooks did not all install");
+        if (detail::renderCompanionPresent()) {
+            mSelf.getLogger().info(
+                "Catalyst/Ampere Lite compatibility mode: native-window resolution hooks were not installed");
+        } else {
+            mSelf.getLogger().warn(
+                "Adaptive resolution unavailable: EGL surface and native-window hooks did not all install");
+        }
     } else {
         detail::applyRenderScaleToTrackedWindows();
     }
 
+    // When Catalyst or Ampere Lite is installed, leave EGL context and GL state
+    // functions to those renderer mods instead of competing for the same hook points.
+    if (!detail::renderCompanionPresent()) {
     void *makeCurrent = dlsym(mEglLibrary, "eglMakeCurrent");
     if (makeCurrent) {
         mMakeCurrentHook = pl::memory::HookHandle(
@@ -2004,7 +2014,9 @@ bool BedrockSodiumMod::installHooks() {
     void *disable = detail::findSymbol(mGlesLibrary, mGlesFallbackLibrary, "glDisable");
     if (disable) mDisableHook = pl::memory::HookHandle(disable,
         reinterpret_cast<void *>(&detail::disableDetour), &detail::gOriginalDisable);
-    const bool contextHooksReady = mMakeCurrentHook.installed() && mDestroyContextHook.installed();
+    }
+    const bool contextHooksReady = !detail::renderCompanionPresent() &&
+        mMakeCurrentHook.installed() && mDestroyContextHook.installed();
     const bool programCacheHooksReady = contextHooksReady && mUseProgramHook.installed() &&
         mDeleteProgramHook.installed() && mLinkProgramHook.installed();
     const bool textureCacheHooksReady = contextHooksReady && mActiveTextureHook.installed() &&
@@ -2023,11 +2035,16 @@ bool BedrockSodiumMod::installHooks() {
     detail::gPipelineStateCacheReady.store(contextHooksReady && mEnableHook.installed() &&
         mDisableHook.installed(), std::memory_order_release);
     detail::refreshActiveGlCacheMask();
-    if (!programCacheHooksReady) mSelf.getLogger().warn("Program-bind cache unavailable: required hooks did not all install");
-    if (!textureCacheHooksReady) mSelf.getLogger().warn("Texture-bind cache unavailable: required hooks did not all install");
-    if (!bufferCacheHooksReady) mSelf.getLogger().warn("Array-buffer cache unavailable: required hooks did not all install");
-    if (!vertexArrayCacheHooksReady) mSelf.getLogger().warn("Vertex-array cache unavailable: required hooks did not all install");
-    if (!framebufferCacheHooksReady) mSelf.getLogger().warn("Framebuffer cache unavailable: required hooks did not all install");
+    if (detail::renderCompanionPresent()) {
+        mSelf.getLogger().info(
+            "Catalyst/Ampere Lite detected: Sodium+ skipped its GL state-cache hooks and VSync/resolution controllers");
+    } else {
+        if (!programCacheHooksReady) mSelf.getLogger().warn("Program-bind cache unavailable: required hooks did not all install");
+        if (!textureCacheHooksReady) mSelf.getLogger().warn("Texture-bind cache unavailable: required hooks did not all install");
+        if (!bufferCacheHooksReady) mSelf.getLogger().warn("Array-buffer cache unavailable: required hooks did not all install");
+        if (!vertexArrayCacheHooksReady) mSelf.getLogger().warn("Vertex-array cache unavailable: required hooks did not all install");
+        if (!framebufferCacheHooksReady) mSelf.getLogger().warn("Framebuffer cache unavailable: required hooks did not all install");
+    }
     return mSwapBuffersHook.installed();
 }
 
