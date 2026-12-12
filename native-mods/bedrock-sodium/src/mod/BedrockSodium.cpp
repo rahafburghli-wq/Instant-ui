@@ -1280,7 +1280,8 @@ void applyAutomaticProfile() {
     refreshActiveGlCacheMask();
     refreshTrackGlStats();
     invalidateGlStateCaches();
-    refreshSettingsSchema();
+    // Schema refreshes during a live settings interaction reset toggle
+    // presentation on some launcher versions. Runtime state is authoritative.
 }
 
 void onConfigChanged(std::string_view, std::string_view key,
