@@ -21,7 +21,7 @@ The thresholds account for Android reporting somewhat less usable memory than th
 - Redundant glBindBuffer calls are cached only for GL_ARRAY_BUFFER; all other buffer targets always pass through unchanged.
 - Redundant glBindVertexArray calls can be skipped with context and deletion invalidation.
 - Redundant glBindFramebuffer calls can be skipped while read and draw framebuffer bindings are tracked independently.
-- Repeated glEnable/glDisable calls can be skipped for a conservative set of non-indexed GLES capabilities (cull, depth, scissor, stencil and related toggles). GL_BLEND is intentionally excluded because indexed blend state can be modified through separate GLES entry points.
+- Repeated glEnable/glDisable calls can be skipped for selected non-indexed GLES capabilities (cull, depth, stencil and related toggles). Indexed scissor and blend state are intentionally excluded because they have indexed state variants.
 - All state caches are invalidated on context changes and the relevant object deletions. Each cache stays off if its complete hook set does not install.
 - Manual settings can override either cache independently. Disable the texture cache first if textures flicker, appear stale or render incorrectly.
 
