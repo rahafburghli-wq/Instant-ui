@@ -1,4 +1,4 @@
-# Sodium+ 3.0.1 — Windows LeviLamina client
+# Sodium+ 3.0.0 — Windows LeviLamina client
 
 Windows x64 client mod for LeviLamina 26.60.x, targeting Minecraft client 1.26.60.5. This is separate from the Android LeviLauncher Preloader package.
 
@@ -51,4 +51,4 @@ hud_refresh_ms=500
 CI validates compilation and package layout. A live test in Minecraft with LeviLamina is still required to measure actual FPS behavior.
 
 
-Android-only change in Sodium+ 3.0.1: GL object-deletion invalidation is isolated by resource category, leaving unrelated Android caches hot. The Windows D3D12 code path is unchanged in this patch release.
+Android-only change in Sodium+ 3.0.0: GL object-deletion invalidation is isolated by resource category, leaving unrelated Android caches hot. The Windows D3D12 code path is unchanged in this patch release.
