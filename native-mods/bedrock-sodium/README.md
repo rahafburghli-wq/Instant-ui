@@ -37,9 +37,23 @@ Android builds now include an opt-in render-resolution controller using the EGL 
 - The minimum adaptive scale and target FPS are configurable.
 - The feature remains off by default and only activates when the EGL surface and native-window hook set is fully installed.
 - It changes the game surface buffer resolution, so the entire frame (including menus) can become softer. Test touch precision and visual quality before using a lower scale.
-- If Catalyst or Ampere Lite is detected beside Sodium+ in the mods directory, Sodium+ pauses its own resolution scaler to avoid stacking a second controller on top of those mods.
+- If Catalyst or Ampere Lite is detected, Sodium+ leaves resolution at 100% and does not install its native-window scaling hooks.
 
-This is a native buffer-resolution scaler, not a Bedrock render-distance, entity-distance, HZB, GPU-driven draw, or LOD implementation. Catalyst and Ampere Lite are not bundled or redistributed by Sodium+; their compiled packages remain separate mods. The preloader's hook chain allows independently installed mods to share hook points, but each combination still needs in-game compatibility testing.
+This is a native buffer-resolution scaler, not a Bedrock render-distance, entity-distance, HZB, GPU-driven draw, or LOD implementation. Catalyst and Ampere Lite are not bundled or redistributed by Sodium+; their compiled packages remain separate mods.
+
+## Catalyst / Ampere Lite coexistence mode
+
+Sodium+ checks sibling mod folder names, manifest text (case-insensitive), nested native-library filenames, and Android's loaded-library map for Catalyst and Ampere Lite. It can therefore recognize packages whose manifests do not contain the exact display name, provided their folder/library names or loaded library paths identify them.
+
+When either companion is detected, Sodium+ enters a conservative compatibility mode:
+
+- It skips its EGL native-window resolution hooks and forces render scale back to 100%.
+- It disables adaptive resolution and its VSync override, leaving frame pacing to the companion / game.
+- It does not install Sodium+'s EGL context hooks or GL state-cache hooks, and keeps every GL cache disabled.
+- Manual controls cannot re-enable those competing features while a companion is detected.
+- The `eglSwapBuffers` observer remains for the optional Sodium+ FPS overlay; it does not change GL state or surface size.
+
+This mode is automatic and applies when Catalyst, Ampere Lite, or both are present. It does not load, patch, bundle, or redistribute either companion. Detection and safe-mode behavior still need live-device validation with the exact mod builds; because their uploaded libraries are compiled binaries without source, Sodium+ cannot guarantee compatibility with every version or loader arrangement.
 
 ## Manual settings
 
@@ -94,7 +108,7 @@ Real-device behavior still needs to be tested on your phone.
 - GL skip counters are optional and off by default.
 - The "Optimize HUD / UI graphics state" switch enables the same shared GL state caches for HUD/menu and world rendering: duplicate GL program, texture, array-buffer, vertex-array and framebuffer state changes are skipped when their complete hook sets are available. It does not reduce vanilla HUD widget draw count or redraw frequency and is not entity culling.
 - Entity and block-entity visibility culling is not enabled: this build has no verified safe visibility-list hook.
-- If an `mods/arke` directory is present beside Sodium+ in the mods directory, Sodium+ disables all redundant GL state-call caches to reduce shader-renderer conflicts. The guard is automatic; manual cache switches cannot override it.
+- If an `mods/arke` directory is present, or Catalyst / Ampere Lite is detected, Sodium+ disables its GL state-call caches. The guard is automatic; manual cache switches cannot override it.
 
 The Android artifact uses EGL/OpenGL ES and the Android preloader. The separate Windows x64 LeviLamina client package targets LeviLamina 26.60.x / Minecraft 1.26.60.5 and uses Direct3D 12 state caching.
 
