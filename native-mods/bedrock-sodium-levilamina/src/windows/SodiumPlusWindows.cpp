@@ -41,8 +41,10 @@ std::atomic<bool> gSkipRootSignature{false};
 std::atomic<bool> gAutoOptimize{true};
 std::atomic<bool> gManualHudUiOverride{false};
 std::atomic<bool> gManualVsyncOverride{false};
-std::atomic<bool> gHudEnabled{false};
-std::atomic<bool> gHudShowStateStats{false};
+std::atomic<bool> gHudManualOverride{false};
+std::atomic<bool> gHudStatsManualOverride{false};
+std::atomic<bool> gHudEnabled{true};
+std::atomic<bool> gHudShowStateStats{true};
 std::atomic<int> gHudRefreshMs{500};
 std::atomic<bool> gArkeDetected{false};
 std::atomic<std::uint64_t> gTotalPhysicalMemory{0};
@@ -176,10 +178,13 @@ std::atomic<std::uint64_t> gSkippedScissorCalls{0};
 std::atomic<std::uint64_t> gSkippedBlendFactorCalls{0};
 std::atomic<std::uint64_t> gSkippedStencilCalls{0};
 std::atomic<std::uint64_t> gSkippedDescriptorHeapCalls{0};
+std::atomic<bool> gLoggedDeviceCreation{false};
+std::atomic<bool> gLoggedCommandListCreation{false};
+std::atomic<bool> gLoggedPresent{false};
 
 HWND gOverlayWindow = nullptr;
 std::mutex gHudTextMutex;
-std::wstring gHudText = L"Sodium+ 3.0.0 | Waiting for frames";
+std::wstring gHudText = L"Sodium+ 3.0.1 | Waiting for frames";
 
 std::int64_t nowNs() {
     return std::chrono::duration_cast<std::chrono::nanoseconds>(
@@ -279,8 +284,10 @@ void writeDefaultConfig() {
          << L"optimize_hud_ui_state_calls=1\n"
          << L"vsync_manual_override=0\n"
          << L"disable_vsync=0\n"
-         << L"hud_enabled=0\n"
-         << L"hud_show_state_stats=0\n"
+         << L"hud_enabled=1\n"
+         << L"hud_manual_override=0\n"
+         << L"hud_show_state_stats=1\n"
+         << L"hud_stats_manual_override=0\n"
          << L"hud_refresh_ms=500\n";
 }
 
@@ -306,6 +313,8 @@ void reloadConfig() {
     bool disableVsync = gDisableVsync.load(std::memory_order_relaxed);
     bool hudEnabled = gHudEnabled.load(std::memory_order_relaxed);
     bool hudShowStateStats = gHudShowStateStats.load(std::memory_order_relaxed);
+    bool hudManualOverride = gHudManualOverride.load(std::memory_order_relaxed);
+    bool hudStatsManualOverride = gHudStatsManualOverride.load(std::memory_order_relaxed);
     int refresh = gHudRefreshMs.load(std::memory_order_relaxed);
 
     bool sawHudUiSetting = false;
@@ -344,7 +353,9 @@ void reloadConfig() {
             hudUiOptimization = parseBool(value, hudUiOptimization);
             sawHudUiSetting = true;
         } else if (key == L"hud_enabled") hudEnabled = parseBool(value, hudEnabled);
+        else if (key == L"hud_manual_override") hudManualOverride = parseBool(value, hudManualOverride);
         else if (key == L"hud_show_state_stats") hudShowStateStats = parseBool(value, hudShowStateStats);
+        else if (key == L"hud_stats_manual_override") hudStatsManualOverride = parseBool(value, hudStatsManualOverride);
         else if (key == L"hud_refresh_ms") {
             try { refresh = std::clamp(std::stoi(value), 250, 2000); } catch (...) {}
         }
@@ -379,8 +390,11 @@ void reloadConfig() {
     gDisableVsync.store(requestedDisableVsync, std::memory_order_relaxed);
     gSkipPipelineState.store(effectiveSkipPipeline, std::memory_order_relaxed);
     gSkipRootSignature.store(effectiveSkipRoot, std::memory_order_relaxed);
-    gHudEnabled.store(hudEnabled, std::memory_order_relaxed);
-    gHudShowStateStats.store(hudShowStateStats, std::memory_order_relaxed);
+    // Make first-run status visible; 3.0.0 configs can opt out only explicitly.
+    gHudManualOverride.store(hudManualOverride, std::memory_order_relaxed);
+    gHudStatsManualOverride.store(hudStatsManualOverride, std::memory_order_relaxed);
+    gHudEnabled.store(hudManualOverride ? hudEnabled : true, std::memory_order_relaxed);
+    gHudShowStateStats.store(hudStatsManualOverride ? hudShowStateStats : true, std::memory_order_relaxed);
     gHudRefreshMs.store(std::clamp(refresh, 250, 2000), std::memory_order_relaxed);
 }
 
@@ -766,6 +780,8 @@ HRESULT STDMETHODCALLTYPE createCommandListDetour(
         self, nodeMask, type, allocator, initialState, riid, commandList);
 
     if (SUCCEEDED(result) && commandList && *commandList) {
+        if (!gLoggedCommandListCreation.exchange(true, std::memory_order_relaxed))
+            logLine(L"Observed ID3D12Device::CreateCommandList; graphics-list interception is active.");
         auto* unknown = static_cast<IUnknown*>(*commandList);
         ID3D12GraphicsCommandList* graphicsList = nullptr;
         if (SUCCEEDED(unknown->QueryInterface(
@@ -797,6 +813,8 @@ HRESULT WINAPI d3d12CreateDeviceDetour(
         adapter, minimumFeatureLevel, riid, device);
 
     if (SUCCEEDED(result) && device && *device) {
+        if (!gLoggedDeviceCreation.exchange(true, std::memory_order_relaxed))
+            logLine(L"Observed D3D12CreateDevice; attaching command-list hooks.");
         auto* unknown = static_cast<IUnknown*>(*device);
         ID3D12Device* baseDevice = nullptr;
         if (SUCCEEDED(unknown->QueryInterface(
@@ -946,6 +964,8 @@ HRESULT WINAPI createDXGIFactory2Detour(UINT flags, REFIID riid, void** factory)
 }
 
 void recordFrame() {
+    if (!gLoggedPresent.exchange(true, std::memory_order_relaxed))
+        logLine(L"Observed DXGI Present; Windows frame counter is active.");
     const std::int64_t now = nowNs();
     const std::int64_t previous = gLastPresentNs.exchange(now, std::memory_order_relaxed);
     if (previous > 0 && now > previous) {
@@ -1020,7 +1040,7 @@ void refreshHudText() {
     std::wostringstream text;
     text.setf(std::ios::fixed);
     text.precision(1);
-    text << L"Sodium+ 3.0.0   " << gFramesPerSecond.load(std::memory_order_relaxed)
+    text << L"Sodium+ 3.0.1   " << gFramesPerSecond.load(std::memory_order_relaxed)
          << L" FPS   " << gFrameTimeMs.load(std::memory_order_relaxed) << L" ms";
     if (gHudShowStateStats.load(std::memory_order_relaxed)) {
         const auto pso = gSkippedPipelineStateCalls.load(std::memory_order_relaxed);
@@ -1197,7 +1217,7 @@ void installModuleHooks() {
 }
 
 DWORD WINAPI initializeThreadProc(void*) {
-    logLine(L"Sodium+ 3.0.0 LeviLamina Windows x64 client loaded.");
+    logLine(L"Sodium+ 3.0.1 LeviLamina Windows x64 client loaded; arming graphics hooks before renderer startup.");
     writeDefaultConfig();
     scanWindowsPerformanceProfile();
 

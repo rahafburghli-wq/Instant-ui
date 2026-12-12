@@ -161,7 +161,7 @@ jobs:
 
           $manifest = Get-Content $manifestPath -Raw | ConvertFrom-Json
           if ($manifest.type -ne "native") { throw "Expected LeviLamina native manifest." }
-          if ($manifest.version -ne "3.0.0") { throw "Expected Sodium+ 3.0.0 manifest version; got $($manifest.version)." }
+          if ($manifest.version -ne "3.0.1") { throw "Expected Sodium+ 3.0.1 manifest version; got $($manifest.version)." }
           if (!$manifest.entry) { throw "Manifest has no native entry." }
           $entryPath = Join-Path $packageDir $manifest.entry
           if (!(Test-Path $entryPath)) { throw "Native entry DLL missing: $entryPath" }
@@ -179,14 +179,14 @@ jobs:
           }
 
           New-Item -ItemType Directory -Force -Path "dist" | Out-Null
-          Compress-Archive -Path $packageDir -DestinationPath "dist/sodium-plus-3.0.0-windows-x64-levilamina.zip" -Force
-          if (!(Test-Path "dist/sodium-plus-3.0.0-windows-x64-levilamina.zip")) { throw "ZIP package was not created." }
+          Compress-Archive -Path $packageDir -DestinationPath "dist/sodium-plus-3.0.1-windows-x64-levilamina.zip" -Force
+          if (!(Test-Path "dist/sodium-plus-3.0.1-windows-x64-levilamina.zip")) { throw "ZIP package was not created." }
 
       - name: Upload Windows LeviLamina package
         uses: actions/upload-artifact@v4
         with:
           name: sodium-plus-windows-x64-levilamina
-          path: dist/sodium-plus-3.0.0-windows-x64-levilamina.zip
+          path: dist/sodium-plus-3.0.1-windows-x64-levilamina.zip
           if-no-files-found: error
           retention-days: 7
 
@@ -215,16 +215,16 @@ jobs:
         run: |
           set -euo pipefail
           test -s dist/android/sodium-plus-3.0.0-arm64-v8a.levipack
-          test -s dist/windows/sodium-plus-3.0.0-windows-x64-levilamina.zip
+          test -s dist/windows/sodium-plus-3.0.1-windows-x64-levilamina.zip
           unzip -t dist/android/sodium-plus-3.0.0-arm64-v8a.levipack
-          unzip -t dist/windows/sodium-plus-3.0.0-windows-x64-levilamina.zip
+          unzip -t dist/windows/sodium-plus-3.0.1-windows-x64-levilamina.zip
 
       - name: Publish combined release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v3.0.0
+          tag_name: v3.0.1
           target_commitish: ${{ github.sha }}
-          name: Sodium+ v3 - Android + Windows LeviLamina
+          name: Sodium+ v3.0.1 - Android + Windows LeviLamina
           make_latest: true
           draft: false
           prerelease: false
@@ -232,16 +232,16 @@ jobs:
           fail_on_unmatched_files: true
           files: |
             dist/android/sodium-plus-3.0.0-arm64-v8a.levipack
-            dist/windows/sodium-plus-3.0.0-windows-x64-levilamina.zip
+            dist/windows/sodium-plus-3.0.1-windows-x64-levilamina.zip
           body: |
             ## Sodium+ v3 - combined platform release
 
             - Android ARM64: LeviLauncher native preloader, Minecraft Bedrock 1.26.70; install sodium-plus-3.0.0-arm64-v8a.levipack.
-            - Windows x64: LeviLamina 26.60.x, Minecraft client 1.26.60.5; install the contents of sodium-plus-3.0.0-windows-x64-levilamina.zip in the LeviLamina mods directory.
+            - Windows x64: LeviLamina 26.60.x, Minecraft client 1.26.60.5; install the contents of sodium-plus-3.0.1-windows-x64-levilamina.zip in the LeviLamina mods directory. This hotfix arms D3D12/DXGI hooks before renderer startup and enables an FPS/state-call diagnostic overlay by default.
 
             Rendering exclusions:
             - No entity frustum culling or entity-render skipping is included.
             - No chunk-material cache, chunk-render cache, or chunk-renderer hooks are included.
             - Bedrock's normal entity, block-entity, and chunk rendering paths remain unchanged.
 
-            Android keeps its earlier EGL/OpenGL state-call caches; Windows keeps its D3D12 command-list state cache. These only skip redundant graphics-state setup calls. CI compilation and package validation are not a substitute for live in-game testing on each platform.
+            Android remains at 3.0.0. Windows 3.0.1 now initializes graphics interception before Bedrock renderer startup and shows runtime diagnostics by default. The D3D12 cache only skips redundant state setup calls; CI compilation and package validation are not a substitute for live in-game FPS testing.
