@@ -3,15 +3,12 @@
 #pragma once
 
 #include <cstdint>
-#include <android/native_window.h>
 
 typedef unsigned int EGLBoolean;
 typedef std::int32_t EGLint;
 typedef void *EGLDisplay;
 typedef void *EGLSurface;
 typedef void *EGLContext;
-typedef void *EGLConfig;
-typedef ANativeWindow *EGLNativeWindowType;
 
 #define EGL_FALSE 0
 #define EGL_TRUE 1

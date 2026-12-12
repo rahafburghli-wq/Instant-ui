@@ -1,4 +1,4 @@
-# Sodium+ 3.1.0 (ARM64 LeviPack)
+# Sodium+ 3.0.0 (ARM64 LeviPack)
 
 Native Bedrock/LeviLauncher performance mod with device-aware maximum-FPS profiles and editable manual settings.
 
@@ -27,34 +27,6 @@ The thresholds account for Android reporting somewhat less usable memory than th
 
 These caches are experimental optimizations of redundant state-setting calls, not a replacement for Bedrock's renderer. A GL call being skipped does not guarantee an FPS gain on every world or driver.
 
-
-## Adaptive render resolution (3.1.0)
-
-Android builds now include an opt-in render-resolution controller using the EGL window-surface and Android native-window buffer APIs.
-
-- Manual render scale: 50–100%, in 5% steps; 100% preserves the original buffer size.
-- Adaptive mode samples FPS once per second. After two consecutive low-FPS samples it reduces scale by 5%; after four higher-than-target samples it raises scale by 2%.
-- The minimum adaptive scale and target FPS are configurable.
-- The feature remains off by default and only activates when the EGL surface and native-window hook set is fully installed.
-- It changes the game surface buffer resolution, so the entire frame (including menus) can become softer. Test touch precision and visual quality before using a lower scale.
-- If Catalyst or Ampere Lite is detected, Sodium+ leaves resolution at 100% and does not install its native-window scaling hooks.
-
-This is a native buffer-resolution scaler, not a Bedrock render-distance, entity-distance, HZB, GPU-driven draw, or LOD implementation. Catalyst and Ampere Lite are not bundled or redistributed by Sodium+; their compiled packages remain separate mods.
-
-## Catalyst / Ampere Lite coexistence mode
-
-Sodium+ checks sibling mod folder names, manifest text (case-insensitive), nested native-library filenames, and Android's loaded-library map for Catalyst and Ampere Lite. It can therefore recognize packages whose manifests do not contain the exact display name, provided their folder/library names or loaded library paths identify them.
-
-When either companion is detected, Sodium+ enters a conservative compatibility mode:
-
-- It skips its EGL native-window resolution hooks and forces render scale back to 100%.
-- It disables adaptive resolution and its VSync override, leaving frame pacing to the companion / game.
-- It does not install Sodium+'s EGL context hooks or GL state-cache hooks, and keeps every GL cache disabled.
-- Manual controls cannot re-enable those competing features while a companion is detected.
-- The `eglSwapBuffers` observer remains for the optional Sodium+ FPS overlay; it does not change GL state or surface size.
-
-This mode is automatic and applies when Catalyst, Ampere Lite, or both are present. It does not load, patch, bundle, or redistribute either companion. Detection and safe-mode behavior still need live-device validation with the exact mod builds; because their uploaded libraries are compiled binaries without source, Sodium+ cannot guarantee compatibility with every version or loader arrangement.
-
 ## Manual settings
 
 - HUD / UI graphics-state optimization: the shared GL caches can reduce redundant state setup in HUD and menu rendering as well as world rendering. This does not skip widget draw calls or reduce the vanilla HUD redraw frequency.
@@ -76,7 +48,7 @@ Instant UI overrides Bedrock's standard UI transition timing variables and loadi
 
 ## Limits
 
-Sodium+ does not overclock CPU/GPU, change Android's governor, bypass thermal limits, modify Minecraft's internal chunk renderer, add entity/block-entity culling, alter render distance, implement HZB occlusion, GPU-driven indirect draws, distant terrain LOD, or change particle/water/glass/entity draw distances. Those require verified Bedrock renderer hooks that are not part of the current Sodium+ source. Entity culling is not included because this build does not expose a safe Bedrock entity visibility/render-list interface; attempting it through generic GL hooks could incorrectly hide visible entities. VSync-off mode may increase heat, battery drain and tearing. Stop using experimental GL caches if visual glitches or crashes appear.
+Sodium+ does not overclock CPU/GPU, change Android's governor, bypass thermal limits, modify Minecraft's internal chunk renderer, add entity culling, or change render distance. Entity culling is not included because this build does not expose a safe Bedrock entity visibility/render-list interface; attempting it through generic GL hooks could incorrectly hide visible entities. VSync-off mode may increase heat, battery drain and tearing. Stop using experimental GL caches if visual glitches or crashes appear.
 
 No fixed memory offsets, server packet hooks, movement edits or gameplay automation are used.
 
@@ -87,12 +59,12 @@ No fixed memory offsets, server packet hooks, movement edits or gameplay automat
 - LeviLauncher Android native preloader
 - Android NDK 28.2.13676358 (r28c)
 
-GitHub Actions builds sodium-plus-3.1.0-arm64-v8a.levipack.
+GitHub Actions builds sodium-plus-3.0.0-arm64-v8a.levipack.
 
 ## Install and test
 
 1. Remove older Sodium+ versions from LeviLauncher.
-2. Import sodium-plus-3.1.0-arm64-v8a.levipack.
+2. Import sodium-plus-3.0.0-arm64-v8a.levipack.
 3. Enable Sodium+ and check the detected tier in its Automatic optimization category.
 4. Test identical world and render settings before/after; compare average FPS and frame-time, not only peak FPS.
 5. If texture issues appear, disable Skip redundant GL texture binds; if program/shader issues appear, disable Skip redundant GL program binds.
@@ -101,14 +73,14 @@ GitHub Actions builds sodium-plus-3.1.0-arm64-v8a.levipack.
 Real-device behavior still needs to be tested on your phone.
 
 
-## Graphics and HUD options (3.1.0)
+## Graphics and HUD options (3.0.0)
 
 - The Sodium+ FPS/frame-time overlay is off by default. Enable it in the HUD / UI optimizations category only when needed; this overlay is not the game's HUD.
 - The HUD refresh interval can be adjusted from 250 to 2000 ms. Higher values reduce overlay refresh work.
 - GL skip counters are optional and off by default.
 - The "Optimize HUD / UI graphics state" switch enables the same shared GL state caches for HUD/menu and world rendering: duplicate GL program, texture, array-buffer, vertex-array and framebuffer state changes are skipped when their complete hook sets are available. It does not reduce vanilla HUD widget draw count or redraw frequency and is not entity culling.
 - Entity and block-entity visibility culling is not enabled: this build has no verified safe visibility-list hook.
-- If an `mods/arke` directory is present, or Catalyst / Ampere Lite is detected, Sodium+ disables its GL state-call caches. The guard is automatic; manual cache switches cannot override it.
+- If an `mods/arke` directory is present beside Sodium+ in the mods directory, Sodium+ disables all redundant GL state-call caches to reduce shader-renderer conflicts. The guard is automatic; manual cache switches cannot override it.
 
 The Android artifact uses EGL/OpenGL ES and the Android preloader. The separate Windows x64 LeviLamina client package targets LeviLamina 26.60.x / Minecraft 1.26.60.5 and uses Direct3D 12 state caching.
 
@@ -118,7 +90,7 @@ The Android artifact uses EGL/OpenGL ES and the Android preloader. The separate 
 This build contains **no entity frustum culling**, **no chunk-material cache**, and **no chunk-renderer hooks or chunk-rendering modifications**. Bedrock's normal entity and chunk rendering paths are left intact. The existing GL state-call cache only skips redundant graphics-state binding calls; it does not skip entity or block rendering.
 
 
-## Sodium+ 3.1.0 hot-path changes
+## Sodium+ 3.0.0 hot-path changes
 
 - The active GL cache set is published as one atomic bitmask, so each hooked GL operation checks one cache-state value instead of repeatedly loading module, setting and hook-readiness flags.
 - Repeated capability toggles for selected GLES states are cached per EGL context; unknown and indexed-only state paths always pass through.
@@ -148,7 +120,7 @@ What they measure:
 The fake driver costs almost nothing, so these numbers are Sodium+'s own overhead only. They do not include the time a real driver saves when a call is skipped, and they are not an FPS measurement.
 
 
-## Scoped resource-deletion invalidation (3.1.0)
+## Scoped resource-deletion invalidation (3.0.0)
 
 Deleting a texture, buffer, vertex array, or framebuffer no longer flushes every GL state cache. Sodium+ maintains a separate object epoch for each cache category so other caches remain hot. For buffer, VAO and framebuffer deletion, membership checks are capped at four names. Larger batches invalidate only the matching cache in constant time rather than linearly scanning a potentially huge world/chunk resource-retirement list; tiny batches preserve unaffected cached bindings. Texture deletion clears a fixed-size binding-validity table and preserves the known active texture unit and unit limit. Epoch changes still invalidate the resource category across threads that share EGL contexts, so deleted names cannot be reused from stale cache state. Program link/delete invalidation is isolated to the program cache. Context changes and settings transitions still invalidate all applicable caches.
 
