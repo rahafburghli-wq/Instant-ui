@@ -97,9 +97,26 @@ This build contains **no entity frustum culling**, **no chunk-material cache**, 
 
 These changes reduce Sodium+'s own per-call overhead. They do not guarantee a specific FPS increase, and they cannot reclaim GPU or memory resources used by other apps such as YouTube. Test on the same device, world, render settings and background-app state when comparing builds.
 
+## Benchmarks
+
+`benchmarks/` measures the CPU cost of the EGL/GLES hook detours with Google Benchmark, and CodSpeed runs them on every pull request (`.github/workflows/codspeed.yml`). They build on Linux x86_64: `src/mod/BedrockSodium.cpp` is compiled unchanged against small stand-ins for the EGL/GLES and LeviLauncher preloader headers (`benchmarks/host_stubs/`), and the GL driver is replaced by a fake one that only records state.
+
+    cmake -S native-mods/bedrock-sodium/benchmarks -B build/bench -DCODSPEED_MODE=simulation
+    cmake --build build/bench --target bench_gl_hooks --parallel
+    ./build/bench/bench_gl_hooks
+
+What they measure:
+
+- `BM_FrameTrace[caches_on|caches_off]`: one synthetic frame (about 15,750 state calls: world passes plus a HUD pass) replayed through the detours, then `eglSwapBuffers`.
+- `BM_UseProgram`, `BM_ActiveTexture`, `BM_BindTexture`, `BM_BindArrayBuffer`, `BM_BindVertexArray`, `BM_BindFramebuffer`: 4,096 calls of one detour, with every call `redundant` (skipped by the cache) or `changing` (forwarded to the driver).
+- `BM_BindTexturePassthrough`: the cost of a detour when its cache is off.
+- `BM_ContextSwitchRebind`, `BM_DeleteTexturesRebind`: cache invalidation after `eglMakeCurrent` and `glDeleteTextures`, including the `glGetIntegerv` re-queries.
+
+The fake driver costs almost nothing, so these numbers are Sodium+'s own overhead only. They do not include the time a real driver saves when a call is skipped, and they are not an FPS measurement.
+
 
 ## Scoped resource-deletion invalidation (3.0.0)
 
 Deleting a texture, buffer, vertex array, or framebuffer no longer flushes every GL state cache. Sodium+ maintains a separate object epoch for each cache category so other caches remain hot. The current thread also preserves unaffected cached bindings; texture deletion keeps the known active texture unit and unit limit, avoiding repeat driver queries. Epoch changes still invalidate that resource category across threads that share EGL contexts, so deleted names cannot be reused from stale cache state. Program link/delete invalidation is isolated to the program cache. Context changes and settings transitions still invalidate all applicable caches.
 
-This is intended to reduce avoidable state re-queries during high-frequency resource cleanup. It has not yet been measured in a CodSpeed run or verified with an in-game frame-time capture; no numerical lag-spike reduction is claimed.
+This targets avoidable state re-queries during high-frequency resource cleanup. The CodSpeed before/after comparison for this change is pending, and no measured in-game lag-spike reduction is claimed.
