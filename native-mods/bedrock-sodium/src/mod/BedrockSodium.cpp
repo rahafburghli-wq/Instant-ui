@@ -13,6 +13,7 @@
 #include <cstdio>
 #include <dlfcn.h>
 #include <filesystem>
+#include <fstream>
 #include <limits>
 #include <mutex>
 #include <string>
@@ -272,6 +273,280 @@ void *findSymbol(void *primary, void *fallback, const char *name) {
     if (!symbol && primary) symbol = dlsym(primary, name);
     if (!symbol && fallback) symbol = dlsym(fallback, name);
     return symbol;
+}
+
+int32_t scaledDimension(int32_t value, int percent) noexcept {
+    if (value <= 0) return value;
+    int32_t scaled = static_cast<int32_t>(
+        (static_cast<int64_t>(value) * std::clamp(percent, 50, 100) + 50) / 100);
+    if (scaled > 1 && (scaled & 1) != 0) --scaled;
+    return std::max<int32_t>(1, scaled);
+}
+
+bool externalResolutionControllerPresent() noexcept {
+    return gCatalystDetected.load(std::memory_order_relaxed) ||
+           gAmpereDetected.load(std::memory_order_relaxed);
+}
+
+int applyNativeWindowGeometry(ANativeWindow *window, int32_t width,
+                              int32_t height, int32_t format, int percent) noexcept {
+    const auto original =
+        functionFrom<NativeWindowSetBuffersGeometryFn>(gOriginalSetBuffersGeometry);
+    if (!window || !original || width <= 0 || height <= 0) return -1;
+    const int32_t scaledWidth = scaledDimension(width, percent);
+    const int32_t scaledHeight = scaledDimension(height, percent);
+    const bool previous = tApplyingWindowScale;
+    tApplyingWindowScale = true;
+    const int32_t result = original(window, scaledWidth, scaledHeight, format);
+    tApplyingWindowScale = previous;
+    return result;
+}
+
+bool trackNativeWindowForSurface(ANativeWindow *window) noexcept {
+    if (!window || !gRenderScaleReady.load(std::memory_order_acquire)) return false;
+    ANativeWindow_acquire(window);
+
+    NativeWindowScaleState state;
+    {
+        std::lock_guard<std::mutex> lock(gWindowScaleMutex);
+        auto it = gWindowScaleStates.find(window);
+        if (it != gWindowScaleStates.end()) {
+            ++it->second.surfaceReferences;
+            state = it->second;
+        } else {
+            state.width = ANativeWindow_getWidth(window);
+            state.height = ANativeWindow_getHeight(window);
+            state.format = ANativeWindow_getFormat(window);
+            state.surfaceReferences = 1;
+            if (state.width <= 0 || state.height <= 0) {
+                ANativeWindow_release(window);
+                return false;
+            }
+            gWindowScaleStates.emplace(window, state);
+        }
+    }
+
+    const int scale = externalResolutionControllerPresent()
+        ? 100 : gRenderScalePercent.load(std::memory_order_relaxed);
+    if (scale < 100 &&
+        applyNativeWindowGeometry(window, state.width, state.height,
+                                  state.format, scale) != 0) {
+        std::lock_guard<std::mutex> lock(gWindowScaleMutex);
+        auto it = gWindowScaleStates.find(window);
+        if (it != gWindowScaleStates.end()) {
+            if (it->second.surfaceReferences > 0) --it->second.surfaceReferences;
+            if (it->second.surfaceReferences == 0) gWindowScaleStates.erase(it);
+        }
+        ANativeWindow_release(window);
+        return false;
+    }
+    return true;
+}
+
+void releaseNativeWindowForSurface(ANativeWindow *window) noexcept {
+    if (!window) return;
+    NativeWindowScaleState state;
+    bool lastReference = false;
+    {
+        std::lock_guard<std::mutex> lock(gWindowScaleMutex);
+        auto it = gWindowScaleStates.find(window);
+        if (it != gWindowScaleStates.end()) {
+            if (it->second.surfaceReferences > 0) --it->second.surfaceReferences;
+            if (it->second.surfaceReferences == 0) {
+                state = it->second;
+                gWindowScaleStates.erase(it);
+                lastReference = true;
+            }
+        }
+    }
+    if (lastReference) {
+        applyNativeWindowGeometry(window, state.width, state.height, state.format, 100);
+    }
+    ANativeWindow_release(window);
+}
+
+void applyRenderScaleToTrackedWindows() noexcept {
+    if (!gRenderScaleReady.load(std::memory_order_acquire)) return;
+    std::vector<std::pair<ANativeWindow *, NativeWindowScaleState>> windows;
+    {
+        std::lock_guard<std::mutex> lock(gWindowScaleMutex);
+        windows.reserve(gWindowScaleStates.size());
+        for (const auto &[window, state] : gWindowScaleStates) {
+            ANativeWindow_acquire(window);
+            windows.emplace_back(window, state);
+        }
+    }
+
+    const int scale = externalResolutionControllerPresent()
+        ? 100 : gRenderScalePercent.load(std::memory_order_relaxed);
+    for (const auto &[window, state] : windows) {
+        applyNativeWindowGeometry(window, state.width, state.height, state.format, scale);
+        ANativeWindow_release(window);
+    }
+}
+
+void setRenderScalePercent(int percent) noexcept {
+    percent = std::clamp(percent, 50, 100);
+    if (externalResolutionControllerPresent()) percent = 100;
+    gRenderScalePercent.store(percent, std::memory_order_relaxed);
+    applyRenderScaleToTrackedWindows();
+}
+
+void updateAdaptiveResolution(float fps) noexcept {
+    static int lowFrameWindows = 0;
+    static int highFrameWindows = 0;
+    if (!gAdaptiveResolution.load(std::memory_order_relaxed) ||
+        !gRenderScaleReady.load(std::memory_order_acquire) ||
+        externalResolutionControllerPresent() || fps <= 0.0f) {
+        lowFrameWindows = 0;
+        highFrameWindows = 0;
+        return;
+    }
+
+    const int target = std::clamp(gResolutionTargetFps.load(std::memory_order_relaxed), 30, 60);
+    const int current = gRenderScalePercent.load(std::memory_order_relaxed);
+    const int minimum = std::clamp(gRenderScaleMinPercent.load(std::memory_order_relaxed), 50, 90);
+    if (fps < static_cast<float>(target - 3)) {
+        ++lowFrameWindows;
+        highFrameWindows = 0;
+    } else if (fps > static_cast<float>(target + 5)) {
+        ++highFrameWindows;
+        lowFrameWindows = 0;
+    } else {
+        lowFrameWindows = 0;
+        highFrameWindows = 0;
+    }
+
+    if (lowFrameWindows >= 2 && current > minimum) {
+        lowFrameWindows = 0;
+        setRenderScalePercent(std::max(minimum, current - 5));
+    } else if (highFrameWindows >= 4 && current < 100) {
+        highFrameWindows = 0;
+        setRenderScalePercent(std::min(100, current + 2));
+    }
+}
+
+void detectRenderCompanions(const std::filesystem::path &modsDirectory,
+                            const std::filesystem::path &ownDirectory) {
+    bool catalyst = false;
+    bool ampere = false;
+    std::error_code ec;
+    for (std::filesystem::directory_iterator it(modsDirectory, ec), end;
+         !ec && it != end; it.increment(ec)) {
+        if (!it->is_directory(ec) || it->path() == ownDirectory) continue;
+        std::ifstream manifest(it->path() / "manifest.json");
+        if (!manifest) continue;
+        const std::string contents((std::istreambuf_iterator<char>(manifest)),
+                                   std::istreambuf_iterator<char>());
+        catalyst = catalyst || contents.find("Catalyst") != std::string::npos ||
+                   contents.find("libCatalyst.so") != std::string::npos;
+        ampere = ampere || contents.find("Ampere Lite") != std::string::npos ||
+                 contents.find("libamperelite.so") != std::string::npos;
+    }
+    gCatalystDetected.store(catalyst, std::memory_order_relaxed);
+    gAmpereDetected.store(ampere, std::memory_order_relaxed);
+    if (catalyst || ampere) {
+        gAdaptiveResolution.store(false, std::memory_order_relaxed);
+        gRenderScalePercent.store(100, std::memory_order_relaxed);
+    }
+}
+
+EGLSurface createWindowSurfaceDetour(EGLDisplay display, EGLConfig config,
+                                     EGLNativeWindowType nativeWindow,
+                                     const EGLint *attributes) {
+    const auto original =
+        functionFrom<EglCreateWindowSurfaceFn>(gOriginalCreateWindowSurface);
+    if (!original) return EGL_NO_SURFACE;
+
+    auto *window = reinterpret_cast<ANativeWindow *>(nativeWindow);
+    const bool tracked = trackNativeWindowForSurface(window);
+    const EGLSurface surface = original(display, config, nativeWindow, attributes);
+    if (surface != EGL_NO_SURFACE && tracked) {
+        std::lock_guard<std::mutex> lock(gWindowScaleMutex);
+        gSurfaceWindows[surface] = window;
+    } else if (tracked) {
+        releaseNativeWindowForSurface(window);
+    }
+    return surface;
+}
+
+EGLBoolean destroySurfaceDetour(EGLDisplay display, EGLSurface surface) {
+    const auto original = functionFrom<EglDestroySurfaceFn>(gOriginalDestroySurface);
+    if (!original) return EGL_FALSE;
+    const EGLBoolean result = original(display, surface);
+    if (result == EGL_TRUE) {
+        ANativeWindow *window = nullptr;
+        {
+            std::lock_guard<std::mutex> lock(gWindowScaleMutex);
+            const auto it = gSurfaceWindows.find(surface);
+            if (it != gSurfaceWindows.end()) {
+                window = it->second;
+                gSurfaceWindows.erase(it);
+            }
+        }
+        if (window) releaseNativeWindowForSurface(window);
+    }
+    return result;
+}
+
+int32_t setBuffersGeometryDetour(ANativeWindow *window, int32_t width,
+                                 int32_t height, int32_t format) {
+    const auto original =
+        functionFrom<NativeWindowSetBuffersGeometryFn>(gOriginalSetBuffersGeometry);
+    if (!original) return -1;
+    if (tApplyingWindowScale || !window ||
+        !gRenderScaleReady.load(std::memory_order_acquire)) {
+        return original(window, width, height, format);
+    }
+
+    NativeWindowScaleState state;
+    {
+        std::lock_guard<std::mutex> lock(gWindowScaleMutex);
+        const auto it = gWindowScaleStates.find(window);
+        if (it == gWindowScaleStates.end()) return original(window, width, height, format);
+        state = it->second;
+    }
+
+    const int32_t baseWidth = width > 0 ? width : state.width;
+    const int32_t baseHeight = height > 0 ? height : state.height;
+    const int32_t baseFormat = format != 0 ? format : state.format;
+    const int scale = externalResolutionControllerPresent()
+        ? 100 : gRenderScalePercent.load(std::memory_order_relaxed);
+    const int32_t result = applyNativeWindowGeometry(
+        window, baseWidth, baseHeight, baseFormat, scale);
+    if (result == 0 && (width > 0 || height > 0 || format != 0)) {
+        std::lock_guard<std::mutex> lock(gWindowScaleMutex);
+        auto it = gWindowScaleStates.find(window);
+        if (it != gWindowScaleStates.end()) {
+            if (width > 0) it->second.width = width;
+            if (height > 0) it->second.height = height;
+            if (format != 0) it->second.format = format;
+        }
+    }
+    return result;
+}
+
+void releaseAllTrackedWindows() noexcept {
+    std::vector<std::pair<ANativeWindow *, NativeWindowScaleState>> windows;
+    std::vector<ANativeWindow *> references;
+    {
+        std::lock_guard<std::mutex> lock(gWindowScaleMutex);
+        windows.reserve(gWindowScaleStates.size());
+        references.reserve(gSurfaceWindows.size());
+        for (const auto &[window, state] : gWindowScaleStates) {
+            windows.emplace_back(window, state);
+        }
+        for (const auto &[surface, window] : gSurfaceWindows) {
+            (void)surface;
+            references.push_back(window);
+        }
+        gWindowScaleStates.clear();
+        gSurfaceWindows.clear();
+    }
+    for (const auto &[window, state] : windows) {
+        applyNativeWindowGeometry(window, state.width, state.height, state.format, 100);
+    }
+    for (auto *window : references) ANativeWindow_release(window);
 }
 
 EGLBoolean swapBuffersDetour(EGLDisplay display, EGLSurface surface) {
