@@ -1244,12 +1244,13 @@ void applyAutomaticProfile() {
 
     if (gAutoOptimize.load(std::memory_order_relaxed)) {
         const bool rendererCompatible =
-            !gArkeDetected.load(std::memory_order_relaxed) &&
+            glStateCachingAllowed() &&
             gStateCallCulling.load(std::memory_order_relaxed);
         const bool performanceCapable = rendererCompatible &&
             (profile.tier == optimizer::Tier::Balanced ||
              profile.tier == optimizer::Tier::High);
-        const bool maximumFps = profile.tier == optimizer::Tier::High;
+        const bool maximumFps = profile.tier == optimizer::Tier::High &&
+            !renderCompanionPresent();
         if (!gManualCacheOverride.load(std::memory_order_relaxed)) {
             gProgramBindCache.store(performanceCapable && gProgramBindCacheReady.load(std::memory_order_acquire), std::memory_order_relaxed);
         }
@@ -1333,8 +1334,7 @@ void onConfigChanged(std::string_view, std::string_view key,
         gManualBufferCacheOverride.store(true, std::memory_order_relaxed);
         gManualVertexArrayCacheOverride.store(true, std::memory_order_relaxed);
         gManualFramebufferCacheOverride.store(true, std::memory_order_relaxed);
-        const bool allowed = enabled &&
-            !gArkeDetected.load(std::memory_order_relaxed);
+        const bool allowed = enabled && glStateCachingAllowed();
         gProgramBindCache.store(allowed && gProgramBindCacheReady.load(std::memory_order_acquire), std::memory_order_relaxed);
         gTextureBindCache.store(allowed && gTextureBindCacheReady.load(std::memory_order_acquire), std::memory_order_relaxed);
         gBufferBindCache.store(allowed && gBufferBindCacheReady.load(std::memory_order_acquire), std::memory_order_relaxed);
@@ -1345,35 +1345,36 @@ void onConfigChanged(std::string_view, std::string_view key,
         invalidateGlStateCaches();
     } else if (key == "disable_vsync") {
         gManualVsyncOverride.store(true, std::memory_order_relaxed);
-        gDisableVsync.store(enabled, std::memory_order_relaxed);
+        gDisableVsync.store(enabled && !renderCompanionPresent(),
+                            std::memory_order_relaxed);
     } else if (key == "program_bind_cache") {
         gManualCacheOverride.store(true, std::memory_order_relaxed);
         gProgramBindCache.store(enabled && gStateCallCulling.load(std::memory_order_relaxed) &&
-            !gArkeDetected.load(std::memory_order_relaxed) &&
+            glStateCachingAllowed() &&
             gProgramBindCacheReady.load(std::memory_order_acquire), std::memory_order_relaxed);
         invalidateGlStateCaches();
     } else if (key == "texture_bind_cache") {
         gManualTextureCacheOverride.store(true, std::memory_order_relaxed);
         gTextureBindCache.store(enabled && gStateCallCulling.load(std::memory_order_relaxed) &&
-            !gArkeDetected.load(std::memory_order_relaxed) &&
+            glStateCachingAllowed() &&
             gTextureBindCacheReady.load(std::memory_order_acquire), std::memory_order_relaxed);
         invalidateGlStateCaches();
     } else if (key == "buffer_bind_cache") {
         gManualBufferCacheOverride.store(true, std::memory_order_relaxed);
         gBufferBindCache.store(enabled && gStateCallCulling.load(std::memory_order_relaxed) &&
-            !gArkeDetected.load(std::memory_order_relaxed) &&
+            glStateCachingAllowed() &&
             gBufferBindCacheReady.load(std::memory_order_acquire), std::memory_order_relaxed);
         invalidateGlStateCaches();
     } else if (key == "vertex_array_bind_cache") {
         gManualVertexArrayCacheOverride.store(true, std::memory_order_relaxed);
         gVertexArrayBindCache.store(enabled && gStateCallCulling.load(std::memory_order_relaxed) &&
-            !gArkeDetected.load(std::memory_order_relaxed) &&
+            glStateCachingAllowed() &&
             gVertexArrayBindCacheReady.load(std::memory_order_acquire), std::memory_order_relaxed);
         invalidateGlStateCaches();
     } else if (key == "framebuffer_bind_cache") {
         gManualFramebufferCacheOverride.store(true, std::memory_order_relaxed);
         gFramebufferBindCache.store(enabled && gStateCallCulling.load(std::memory_order_relaxed) &&
-            !gArkeDetected.load(std::memory_order_relaxed) &&
+            glStateCachingAllowed() &&
             gFramebufferBindCacheReady.load(std::memory_order_acquire), std::memory_order_relaxed);
         invalidateGlStateCaches();
     } else if (key == "auto_optimize") {
