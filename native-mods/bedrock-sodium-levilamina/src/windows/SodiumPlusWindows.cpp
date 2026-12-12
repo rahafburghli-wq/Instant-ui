@@ -178,6 +178,9 @@ std::atomic<std::uint64_t> gSkippedScissorCalls{0};
 std::atomic<std::uint64_t> gSkippedBlendFactorCalls{0};
 std::atomic<std::uint64_t> gSkippedStencilCalls{0};
 std::atomic<std::uint64_t> gSkippedDescriptorHeapCalls{0};
+std::atomic<bool> gLoggedDeviceCreation{false};
+std::atomic<bool> gLoggedCommandListCreation{false};
+std::atomic<bool> gLoggedPresent{false};
 
 HWND gOverlayWindow = nullptr;
 std::mutex gHudTextMutex;
@@ -777,6 +780,8 @@ HRESULT STDMETHODCALLTYPE createCommandListDetour(
         self, nodeMask, type, allocator, initialState, riid, commandList);
 
     if (SUCCEEDED(result) && commandList && *commandList) {
+        if (!gLoggedCommandListCreation.exchange(true, std::memory_order_relaxed))
+            logLine(L"Observed ID3D12Device::CreateCommandList; graphics-list interception is active.");
         auto* unknown = static_cast<IUnknown*>(*commandList);
         ID3D12GraphicsCommandList* graphicsList = nullptr;
         if (SUCCEEDED(unknown->QueryInterface(
@@ -808,6 +813,8 @@ HRESULT WINAPI d3d12CreateDeviceDetour(
         adapter, minimumFeatureLevel, riid, device);
 
     if (SUCCEEDED(result) && device && *device) {
+        if (!gLoggedDeviceCreation.exchange(true, std::memory_order_relaxed))
+            logLine(L"Observed D3D12CreateDevice; attaching command-list hooks.");
         auto* unknown = static_cast<IUnknown*>(*device);
         ID3D12Device* baseDevice = nullptr;
         if (SUCCEEDED(unknown->QueryInterface(
@@ -957,6 +964,8 @@ HRESULT WINAPI createDXGIFactory2Detour(UINT flags, REFIID riid, void** factory)
 }
 
 void recordFrame() {
+    if (!gLoggedPresent.exchange(true, std::memory_order_relaxed))
+        logLine(L"Observed DXGI Present; Windows frame counter is active.");
     const std::int64_t now = nowNs();
     const std::int64_t previous = gLastPresentNs.exchange(now, std::memory_order_relaxed);
     if (previous > 0 && now > previous) {
