@@ -370,10 +370,12 @@ void invalidateTextureCache() {
     tTextureCache.activeUnitValid = false;
 }
 
-// GL object deletion automatically unbinds matching objects in the current
-// context. This lookup is used only for the small single-binding caches.
+// Keep object-list scans strictly bounded. Large deletion batches invalidate
+// only their cache category in O(1), while tiny batches preserve other bindings.
+constexpr GLsizei kMaxScannedDeleteBatch = 4;
 bool containsDeletedObject(GLsizei count, const GLuint *objects, GLuint object) noexcept {
-    if (object == 0 || count <= 0 || objects == nullptr) return false;
+    if (object == 0 || count <= 0 || count > kMaxScannedDeleteBatch || objects == nullptr)
+        return false;
     return std::find(objects, objects + count, object) != objects + count;
 }
 
