@@ -1548,7 +1548,9 @@ void refreshSettingsSchema() {
     vsyncNode.key = "disable_vsync";
     vsyncNode.category = "graphics";
     vsyncNode.title = "Disable VSync";
-    vsyncNode.description = "May raise uncapped FPS, but can increase battery use, heat and frame-time variance.";
+    vsyncNode.description = renderCompanionPresent()
+        ? "Held off while Catalyst or Ampere Lite is detected so Sodium+ does not override the companion's frame-pacing policy."
+        : "May raise uncapped FPS, but can increase battery use, heat and frame-time variance.";
     vsyncNode.type = pl::modmenu::ConfigControlTypeV2::Toggle;
     vsyncNode.defaultValue = "false";
     vsyncNode.currentValue = gDisableVsync.load(std::memory_order_relaxed) ? "true" : "false";
@@ -1632,10 +1634,22 @@ void refreshSettingsSchema() {
     std::string renderScaleStatus = "Native-window hooks: ";
     renderScaleStatus += gRenderScaleReady.load(std::memory_order_relaxed) ? "ready" : "unavailable";
     renderScaleStatus += renderCompanionPresent()
-        ? " | External resolution controller detected; Sodium+ scaling paused."
+        ? " | Catalyst/Ampere Lite detected; Sodium+ scaling paused."
         : " | No competing resolution controller detected.";
     addInfoNode(schema, "render_scale_status", "graphics", "Resolution-scaling status",
                 renderScaleStatus);
+
+    std::string companionStatus = "No Catalyst or Ampere Lite companion was detected.";
+    if (gCatalystDetected.load(std::memory_order_relaxed) &&
+        gAmpereDetected.load(std::memory_order_relaxed)) {
+        companionStatus = "Catalyst and Ampere Lite detected. Compatibility safe mode is active: Sodium+ GL state caches, VSync override, and render-resolution scaling are disabled.";
+    } else if (gCatalystDetected.load(std::memory_order_relaxed)) {
+        companionStatus = "Catalyst detected. Compatibility safe mode is active: Sodium+ GL state caches, VSync override, and render-resolution scaling are disabled.";
+    } else if (gAmpereDetected.load(std::memory_order_relaxed)) {
+        companionStatus = "Ampere Lite detected. Compatibility safe mode is active: Sodium+ GL state caches, VSync override, and render-resolution scaling are disabled.";
+    }
+    addInfoNode(schema, "render_companion_compatibility", "automatic",
+                "Catalyst / Ampere Lite compatibility", companionStatus);
     addInfoNode(schema, "thermal_status", "graphics", "Android thermal status",
                 std::string("Thermal service: ") +
                 (gThermalApiReady.load(std::memory_order_relaxed)
@@ -1647,7 +1661,9 @@ void refreshSettingsSchema() {
     stateCullNode.key = "state_call_culling";
     stateCullNode.category = "hud";
     stateCullNode.title = "Optimize HUD / UI graphics state";
-    stateCullNode.description = "Skips redundant program, texture, array-buffer, vertex-array and framebuffer state changes across the renderer. This can also reduce setup overhead during HUD/menu draws; it does not skip draw calls, widgets or entity rendering.";
+    stateCullNode.description = glStateCachingAllowed()
+        ? "Skips redundant program, texture, array-buffer, vertex-array and framebuffer state changes across the renderer. This can also reduce setup overhead during HUD/menu draws; it does not skip draw calls, widgets or entity rendering."
+        : "Held off for compatibility: Arke, Catalyst or Ampere Lite is present. Sodium+ will not install competing GL state-cache hooks.";
     stateCullNode.type = pl::modmenu::ConfigControlTypeV2::Toggle;
     stateCullNode.defaultValue = "true";
     stateCullNode.currentValue = gStateCallCulling.load(std::memory_order_relaxed) ? "true" : "false";
@@ -1655,7 +1671,7 @@ void refreshSettingsSchema() {
     schema.node(std::move(stateCullNode));
 
     addInfoNode(schema, "hud_ui_optimization_scope", "hud", "HUD / UI optimization scope",
-                "This uses shared renderer-state caches, not a HUD-only hook. HUD and menu passes can benefit when they repeat the same GL states, but vanilla widget redraw frequency and draw count are unchanged. Automatic profiles enable supported caches on Balanced / Maximum FPS devices; Arke forces them off.");
+                "This uses shared renderer-state caches, not a HUD-only hook. HUD and menu passes can benefit when they repeat the same GL states, but vanilla widget redraw frequency and draw count are unchanged. Automatic profiles enable supported caches on Balanced / Maximum FPS devices; Arke, Catalyst or Ampere Lite forces them off.");
 
     addInfoNode(schema, "pipeline_state_cache_scope", "graphics",
                 "Additional graphics-state caching",
@@ -1664,10 +1680,12 @@ void refreshSettingsSchema() {
     addInfoNode(schema, "entity_culling_status", "graphics", "Entity / block-entity culling",
                 "Not enabled: the current safe hook set does not expose Bedrock's entity visibility list. Sodium+ will not hide entities or block entities through generic GL calls.");
 
-    addInfoNode(schema, "shader_compatibility", "graphics", "Shader-mod compatibility",
+    addInfoNode(schema, "shader_compatibility", "graphics", "Shader / renderer compatibility",
                 gArkeDetected.load(std::memory_order_relaxed)
-                    ? "Arke detected in the mods folder. Redundant GL state-call caches are forced off to avoid interfering with its shader renderer."
-                    : "When Arke is present in the mods folder, redundant GL state-call caches are automatically forced off.");
+                    ? "Arke detected. Redundant GL state-call caches are forced off."
+                    : renderCompanionPresent()
+                        ? "Catalyst or Ampere Lite detected. Sodium+ has skipped its EGL context and GL state-cache hooks to avoid overlapping renderer hooks."
+                        : "When Arke, Catalyst or Ampere Lite is present, Sodium+ automatically avoids overlapping GL state-cache hooks.");
 
     pl::modmenu::ConfigNodeV2 cacheNode;
     cacheNode.id = "program_bind_cache";
@@ -1747,7 +1765,7 @@ BedrockSodiumMod::BedrockSodiumMod()
     : mSelf(*ll::mod::NativeMod::current()) {}
 
 bool BedrockSodiumMod::load() {
-    mSelf.getLogger().info("Sodium+ 3.0.0 loaded for Android ARM64 / Minecraft 1.26.70");
+    mSelf.getLogger().info("Sodium+ 3.1.0 loaded for Android ARM64 / Minecraft 1.26.70");
     return true;
 }
 
