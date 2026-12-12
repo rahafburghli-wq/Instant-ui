@@ -39,6 +39,8 @@ using GlBindVertexArrayFn = void (*)(GLuint);
 using GlDeleteVertexArraysFn = void (*)(GLsizei, const GLuint *);
 using GlBindFramebufferFn = void (*)(GLenum, GLuint);
 using GlDeleteFramebuffersFn = void (*)(GLsizei, const GLuint *);
+using GlEnableFn = void (*)(GLenum);
+using GlDisableFn = void (*)(GLenum);
 
 constexpr std::string_view ModuleId = "bedrock_sodium.main";
 
@@ -60,6 +62,8 @@ std::atomic<bool> gVertexArrayBindCache{false};
 std::atomic<bool> gVertexArrayBindCacheReady{false};
 std::atomic<bool> gFramebufferBindCache{false};
 std::atomic<bool> gFramebufferBindCacheReady{false};
+std::atomic<bool> gPipelineStateCache{false};
+std::atomic<bool> gPipelineStateCacheReady{false};
 std::atomic<bool> gAutoOptimize{true};
 std::atomic<bool> gManualVsyncOverride{false};
 std::atomic<bool> gManualCacheOverride{false};
@@ -77,6 +81,7 @@ std::atomic<std::uint64_t> gTextureCacheEpoch{1};
 std::atomic<std::uint64_t> gArrayBufferCacheEpoch{1};
 std::atomic<std::uint64_t> gVertexArrayCacheEpoch{1};
 std::atomic<std::uint64_t> gFramebufferCacheEpoch{1};
+std::atomic<std::uint64_t> gCapabilityStateEpoch{1};
 std::atomic<std::uint64_t> gSkippedProgramBinds{0};
 std::atomic<std::uint64_t> gSkippedTextureCalls{0};
 std::atomic<std::uint64_t> gSkippedBufferCalls{0};
@@ -92,6 +97,7 @@ void bumpAllGlCacheEpochs() noexcept {
     gArrayBufferCacheEpoch.fetch_add(1, std::memory_order_acq_rel);
     gVertexArrayCacheEpoch.fetch_add(1, std::memory_order_acq_rel);
     gFramebufferCacheEpoch.fetch_add(1, std::memory_order_acq_rel);
+    gCapabilityStateEpoch.fetch_add(1, std::memory_order_acq_rel);
 }
 
 constexpr std::uint32_t kProgramBindCacheMask = 1u << 0;
@@ -99,6 +105,7 @@ constexpr std::uint32_t kTextureBindCacheMask = 1u << 1;
 constexpr std::uint32_t kBufferBindCacheMask = 1u << 2;
 constexpr std::uint32_t kVertexArrayBindCacheMask = 1u << 3;
 constexpr std::uint32_t kFramebufferBindCacheMask = 1u << 4;
+constexpr std::uint32_t kPipelineStateCacheMask = 1u << 5;
 std::atomic<std::uint32_t> gActiveGlCacheMask{0};
 
 void refreshActiveGlCacheMask() noexcept {
@@ -119,6 +126,9 @@ void refreshActiveGlCacheMask() noexcept {
         if (gFramebufferBindCache.load(std::memory_order_relaxed) &&
             gFramebufferBindCacheReady.load(std::memory_order_acquire))
             mask |= kFramebufferBindCacheMask;
+        if (gPipelineStateCache.load(std::memory_order_relaxed) &&
+            gPipelineStateCacheReady.load(std::memory_order_acquire))
+            mask |= kPipelineStateCacheMask;
     }
     gActiveGlCacheMask.store(mask, std::memory_order_release);
 }
@@ -150,6 +160,8 @@ void *gOriginalBindVertexArray{};
 void *gOriginalDeleteVertexArrays{};
 void *gOriginalBindFramebuffer{};
 void *gOriginalDeleteFramebuffers{};
+void *gOriginalEnable{};
+void *gOriginalDisable{};
 
 struct ProgramCache {
     EGLContext context{EGL_NO_CONTEXT};
@@ -187,9 +199,17 @@ struct FramebufferCache {
     std::uint64_t epoch{};
     bool valid{};
 };
+constexpr std::size_t kCapabilityStateCount = 8;
+struct CapabilityStateCache {
+    EGLContext context{EGL_NO_CONTEXT};
+    std::uint64_t epoch{};
+    std::array<bool, kCapabilityStateCount> enabled{};
+    std::array<bool, kCapabilityStateCount> valid{};
+};
 thread_local SimpleBindingCache tArrayBufferCache;
 thread_local SimpleBindingCache tVertexArrayCache;
 thread_local FramebufferCache tFramebufferCache;
+thread_local CapabilityStateCache tCapabilityStateCache;
 
 thread_local EGLContext tCurrentEglContext{EGL_NO_CONTEXT};
 thread_local EGLDisplay tCurrentDisplay{EGL_NO_DISPLAY};
@@ -276,6 +296,8 @@ EGLBoolean makeCurrentDetour(EGLDisplay display, EGLSurface draw,
             tCurrentDisplay != display) {
             bumpAllGlCacheEpochs();
             tProgramCache.valid = false;
+            tCapabilityStateCache.context = context;
+            tCapabilityStateCache.valid.fill(false);
             tHasRequestedSwapInterval = false;
             tAppliedSwapInterval = std::numeric_limits<EGLint>::min();
             tCurrentEglContext = context;
@@ -294,6 +316,8 @@ EGLBoolean destroyContextDetour(EGLDisplay display, EGLContext context) {
     if (result == EGL_TRUE) {
         bumpAllGlCacheEpochs();
         if (tProgramCache.context == context) tProgramCache.valid = false;
+        if (tCapabilityStateCache.context == context)
+            tCapabilityStateCache.valid.fill(false);
         if (tCurrentEglContext == context) {
             tCurrentEglContext = EGL_NO_CONTEXT;
             tCurrentDisplay = EGL_NO_DISPLAY;
@@ -480,6 +504,7 @@ void invalidateGlStateCaches() {
     tArrayBufferCache.valid = false;
     tVertexArrayCache.valid = false;
     tFramebufferCache.valid = false;
+    tCapabilityStateCache.valid.fill(false);
 }
 
 bool bufferCacheRequested() {
@@ -643,6 +668,71 @@ void deleteFramebuffersDetour(GLsizei count, const GLuint *framebuffers) {
     }
 }
 
+int capabilityStateIndex(GLenum capability) noexcept {
+    switch (capability) {
+        case GL_CULL_FACE: return 0;
+        case GL_DEPTH_TEST: return 1;
+        case GL_DITHER: return 2;
+        case GL_POLYGON_OFFSET_FILL: return 3;
+        case GL_SAMPLE_ALPHA_TO_COVERAGE: return 4;
+        case GL_SAMPLE_COVERAGE: return 5;
+        case GL_STENCIL_TEST: return 6;
+        case GL_RASTERIZER_DISCARD: return 7;
+        default: return -1;
+    }
+}
+
+bool pipelineStateCacheRequested() noexcept {
+    return glCacheEnabled(kPipelineStateCacheMask);
+}
+
+bool resetCapabilityStateCache() noexcept {
+    const EGLContext context = trackedCurrentContext();
+    if (context == EGL_NO_CONTEXT) {
+        tCapabilityStateCache.context = EGL_NO_CONTEXT;
+        tCapabilityStateCache.epoch = gCapabilityStateEpoch.load(std::memory_order_acquire);
+        tCapabilityStateCache.valid.fill(false);
+        return false;
+    }
+    const std::uint64_t epoch = gCapabilityStateEpoch.load(std::memory_order_acquire);
+    if (tCapabilityStateCache.context != context || tCapabilityStateCache.epoch != epoch) {
+        tCapabilityStateCache.context = context;
+        tCapabilityStateCache.epoch = epoch;
+        tCapabilityStateCache.valid.fill(false);
+    }
+    return true;
+}
+
+void enableDetour(GLenum capability) {
+    const auto original = functionFrom<GlEnableFn>(gOriginalEnable);
+    if (!original) return;
+    const int index = capabilityStateIndex(capability);
+    if (!pipelineStateCacheRequested() || index < 0 || !resetCapabilityStateCache()) {
+        original(capability);
+        return;
+    }
+    const auto slot = static_cast<std::size_t>(index);
+    if (tCapabilityStateCache.valid[slot] && tCapabilityStateCache.enabled[slot]) return;
+    original(capability);
+    tCapabilityStateCache.enabled[slot] = true;
+    tCapabilityStateCache.valid[slot] = true;
+}
+
+void disableDetour(GLenum capability) {
+    const auto original = functionFrom<GlDisableFn>(gOriginalDisable);
+    if (!original) return;
+    const int index = capabilityStateIndex(capability);
+    if (!pipelineStateCacheRequested() || index < 0 || !resetCapabilityStateCache()) {
+        original(capability);
+        return;
+    }
+    const auto slot = static_cast<std::size_t>(index);
+    if (tCapabilityStateCache.valid[slot] && !tCapabilityStateCache.enabled[slot]) return;
+    original(capability);
+    tCapabilityStateCache.enabled[slot] = false;
+    tCapabilityStateCache.valid[slot] = true;
+}
+
 void useProgramDetour(GLuint program) {
     const auto original = functionFrom<GlUseProgramFn>(gOriginalUseProgram);
     if (!original) return;
@@ -737,6 +827,9 @@ void applyAutomaticProfile() {
         if (!gManualVsyncOverride.load(std::memory_order_relaxed)) {
             gDisableVsync.store(maximumFps, std::memory_order_relaxed);
         }
+        gPipelineStateCache.store(performanceCapable &&
+            gPipelineStateCacheReady.load(std::memory_order_acquire),
+            std::memory_order_relaxed);
     }
 
     refreshActiveGlCacheMask();
@@ -775,6 +868,8 @@ void onConfigChanged(std::string_view, std::string_view key,
         gBufferBindCache.store(allowed && gBufferBindCacheReady.load(std::memory_order_acquire), std::memory_order_relaxed);
         gVertexArrayBindCache.store(allowed && gVertexArrayBindCacheReady.load(std::memory_order_acquire), std::memory_order_relaxed);
         gFramebufferBindCache.store(allowed && gFramebufferBindCacheReady.load(std::memory_order_acquire), std::memory_order_relaxed);
+        gPipelineStateCache.store(allowed && gPipelineStateCacheReady.load(std::memory_order_acquire),
+                                  std::memory_order_relaxed);
         invalidateGlStateCaches();
     } else if (key == "disable_vsync") {
         gManualVsyncOverride.store(true, std::memory_order_relaxed);
@@ -838,6 +933,7 @@ void onConfigChanged(std::string_view, std::string_view key,
             gBufferBindCache.store(false, std::memory_order_relaxed);
             gVertexArrayBindCache.store(false, std::memory_order_relaxed);
             gFramebufferBindCache.store(false, std::memory_order_relaxed);
+            gPipelineStateCache.store(false, std::memory_order_relaxed);
             refreshActiveGlCacheMask();
             invalidateGlStateCaches();
             refreshSettingsSchema();
@@ -997,6 +1093,10 @@ void refreshSettingsSchema() {
     addInfoNode(schema, "hud_ui_optimization_scope", "hud", "HUD / UI optimization scope",
                 "This uses shared renderer-state caches, not a HUD-only hook. HUD and menu passes can benefit when they repeat the same GL states, but vanilla widget redraw frequency and draw count are unchanged. Automatic profiles enable supported caches on Balanced / Maximum FPS devices; Arke forces them off.");
 
+    addInfoNode(schema, "pipeline_state_cache_scope", "graphics",
+                "Additional graphics-state caching",
+                "Skips repeated enable/disable calls for selected non-indexed GLES capabilities (depth, cull, stencil and related states). Indexed scissor and blend state are deliberately excluded. It does not skip draw calls or hide entities.");
+
     addInfoNode(schema, "entity_culling_status", "graphics", "Entity / block-entity culling",
                 "Not enabled: the current safe hook set does not expose Bedrock's entity visibility list. Sodium+ will not hide entities or block entities through generic GL calls.");
 
@@ -1145,6 +1245,8 @@ bool BedrockSodiumMod::disable() {
     detail::gVertexArrayBindCacheReady.store(false, std::memory_order_relaxed);
     detail::gFramebufferBindCache.store(false, std::memory_order_relaxed);
     detail::gFramebufferBindCacheReady.store(false, std::memory_order_relaxed);
+    detail::gPipelineStateCache.store(false, std::memory_order_relaxed);
+    detail::gPipelineStateCacheReady.store(false, std::memory_order_relaxed);
     detail::invalidateGlStateCaches();
     detail::gMod.store(nullptr, std::memory_order_release);
 
@@ -1286,6 +1388,12 @@ bool BedrockSodiumMod::installHooks() {
             deleteFramebuffers, reinterpret_cast<void *>(&detail::deleteFramebuffersDetour),
             &detail::gOriginalDeleteFramebuffers);
     }
+    void *enable = detail::findSymbol(mGlesLibrary, mGlesFallbackLibrary, "glEnable");
+    if (enable) mEnableHook = pl::memory::HookHandle(enable,
+        reinterpret_cast<void *>(&detail::enableDetour), &detail::gOriginalEnable);
+    void *disable = detail::findSymbol(mGlesLibrary, mGlesFallbackLibrary, "glDisable");
+    if (disable) mDisableHook = pl::memory::HookHandle(disable,
+        reinterpret_cast<void *>(&detail::disableDetour), &detail::gOriginalDisable);
     const bool contextHooksReady = mMakeCurrentHook.installed() && mDestroyContextHook.installed();
     const bool programCacheHooksReady = contextHooksReady && mUseProgramHook.installed() &&
         mDeleteProgramHook.installed() && mLinkProgramHook.installed();
@@ -1302,6 +1410,8 @@ bool BedrockSodiumMod::installHooks() {
     detail::gBufferBindCacheReady.store(bufferCacheHooksReady, std::memory_order_release);
     detail::gVertexArrayBindCacheReady.store(vertexArrayCacheHooksReady, std::memory_order_release);
     detail::gFramebufferBindCacheReady.store(framebufferCacheHooksReady, std::memory_order_release);
+    detail::gPipelineStateCacheReady.store(contextHooksReady && mEnableHook.installed() &&
+        mDisableHook.installed(), std::memory_order_release);
     detail::refreshActiveGlCacheMask();
     if (!programCacheHooksReady) mSelf.getLogger().warn("Program-bind cache unavailable: required hooks did not all install");
     if (!textureCacheHooksReady) mSelf.getLogger().warn("Texture-bind cache unavailable: required hooks did not all install");
@@ -1328,6 +1438,8 @@ void BedrockSodiumMod::removeHooks() {
     mDeleteVertexArraysHook.reset();
     mBindFramebufferHook.reset();
     mDeleteFramebuffersHook.reset();
+    mEnableHook.reset();
+    mDisableHook.reset();
 
     detail::gOriginalSwapBuffers = nullptr;
     detail::gOriginalSwapInterval = nullptr;
@@ -1345,6 +1457,10 @@ void BedrockSodiumMod::removeHooks() {
     detail::gOriginalDeleteVertexArrays = nullptr;
     detail::gOriginalBindFramebuffer = nullptr;
     detail::gOriginalDeleteFramebuffers = nullptr;
+    detail::gOriginalEnable = nullptr;
+    detail::gOriginalDisable = nullptr;
+    detail::gPipelineStateCache.store(false, std::memory_order_relaxed);
+    detail::gPipelineStateCacheReady.store(false, std::memory_order_release);
     detail::gProgramBindCacheReady.store(false, std::memory_order_release);
     detail::gTextureBindCacheReady.store(false, std::memory_order_release);
     detail::gBufferBindCacheReady.store(false, std::memory_order_release);
