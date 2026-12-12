@@ -1,4 +1,4 @@
-# Sodium+ 2.1.9 — Windows LeviLamina client
+# Sodium+ 3.0.0 — Windows LeviLamina client
 
 Windows x64 client mod for LeviLamina 26.60.x, targeting Minecraft client 1.26.60.5. This is separate from the Android LeviLauncher Preloader package.
 
@@ -9,6 +9,16 @@ Windows x64 client mod for LeviLamina 26.60.x, targeting Minecraft client 1.26.6
 - Optional click-through FPS/frame-time overlay, disabled by default.
 - Optional redundant D3D12 state-call counters; counting is disabled unless the HUD and its statistics option are visible.
 - Arke detection disables state caching as a compatibility precaution.
+
+## 3.0.0 command-list fast path
+
+- Repeated state calls on a command list recorded by its owning thread use a thread-local weak reference and direct per-list state access, avoiding the global command-list map lookup and lock on the common path.
+- If the same command list is accessed from another thread, Sodium+ permanently switches that entry to a per-list shared-mutex path for safe state access.
+- The TLS pointer is generation-invalidated when the command-state map is cleared.
+- The D3D12 Reset detour preserves and returns the original HRESULT.
+- Skip counters perform atomic increments only while the optional HUD statistics display is enabled.
+
+These are mod-overhead reductions, not a guarantee of an FPS uplift. The game still competes with other running apps for GPU, memory and CPU resources.
 
 ## Explicitly excluded
 - No entity frustum culling or entity-render skipping.
