@@ -70,6 +70,7 @@ std::atomic<bool> gManualFramebufferCacheOverride{false};
 std::mutex gDeviceProfileMutex;
 optimizer::DeviceProfile gDeviceProfile;
 std::atomic<std::uint64_t> gContextEpoch{1};
+std::atomic<std::uint64_t> gProgramCacheEpoch{1};
 std::atomic<std::uint64_t> gSkippedProgramBinds{0};
 std::atomic<std::uint64_t> gSkippedTextureCalls{0};
 std::atomic<std::uint64_t> gSkippedBufferCalls{0};
@@ -260,6 +261,7 @@ EGLBoolean makeCurrentDetour(EGLDisplay display, EGLSurface draw,
         if (tCurrentEglContext != context || tCurrentDrawSurface != draw ||
             tCurrentDisplay != display) {
             gContextEpoch.fetch_add(1, std::memory_order_relaxed);
+            gProgramCacheEpoch.fetch_add(1, std::memory_order_relaxed);
             tProgramCache.valid = false;
             tHasRequestedSwapInterval = false;
             tAppliedSwapInterval = std::numeric_limits<EGLint>::min();
@@ -278,6 +280,7 @@ EGLBoolean destroyContextDetour(EGLDisplay display, EGLContext context) {
     const EGLBoolean result = original(display, context);
     if (result == EGL_TRUE) {
         gContextEpoch.fetch_add(1, std::memory_order_relaxed);
+        gProgramCacheEpoch.fetch_add(1, std::memory_order_relaxed);
         if (tProgramCache.context == context) tProgramCache.valid = false;
         if (tCurrentEglContext == context) {
             tCurrentEglContext = EGL_NO_CONTEXT;
@@ -342,6 +345,14 @@ void invalidateTextureCache() {
     tTextureCache.contextValid = false;
     tTextureCache.activeUnitValid = false;
 }
+
+// GL object deletion automatically unbinds matching objects in the current
+// context. Keep this lookup bounded to the cache entries already maintained by
+// Sodium+ instead of invalidating every cache on every resource cleanup call.
+bool containsDeletedObject(GLsizei count, const GLuint *objects, GLuint object) noexcept {
+    if (object == 0 || count <= 0 || objects == nullptr) return false;
+    return std::find(objects, objects + count, object) != objects + count;
+}
 void activeTextureDetour(GLenum texture) {
     const auto original = functionFrom<GlActiveTextureFn>(gOriginalActiveTexture);
     if (!original) return;
@@ -381,9 +392,24 @@ void bindTextureDetour(GLenum target, GLuint texture) {
 }
 void deleteTexturesDetour(GLsizei count, const GLuint *textures) {
     const auto original = functionFrom<GlDeleteTexturesFn>(gOriginalDeleteTextures);
-    if (original) original(count, textures);
-    gContextEpoch.fetch_add(1, std::memory_order_acq_rel);
-    invalidateTextureCache();
+    if (!original) return;
+    original(count, textures);
+
+    const EGLContext context = trackedCurrentContext();
+    if (context == EGL_NO_CONTEXT || !tTextureCache.contextValid ||
+        tTextureCache.context != context || count <= 0 || textures == nullptr) return;
+
+    const auto unitCount = std::clamp(tTextureCache.maxUnits, 0,
+        static_cast<int>(kTextureUnitCacheSize));
+    for (int unit = 0; unit < unitCount; ++unit) {
+        for (std::size_t target = 0; target < kTextureTargetCacheCount; ++target) {
+            const auto u = static_cast<std::size_t>(unit);
+            if (tTextureCache.valid[u][target] &&
+                containsDeletedObject(count, textures, tTextureCache.bindings[u][target])) {
+                tTextureCache.bindings[u][target] = 0;
+            }
+        }
+    }
 }
 
 bool resetSimpleBindingCache(SimpleBindingCache &cache, GLenum bindingQuery) {
@@ -426,6 +452,7 @@ bool resetFramebufferCache() {
 
 void invalidateGlStateCaches() {
     gContextEpoch.fetch_add(1, std::memory_order_acq_rel);
+    gProgramCacheEpoch.fetch_add(1, std::memory_order_acq_rel);
     tProgramCache.valid = false;
     invalidateTextureCache();
     tArrayBufferCache.valid = false;
@@ -458,8 +485,15 @@ void bindBufferDetour(GLenum target, GLuint buffer) {
 }
 void deleteBuffersDetour(GLsizei count, const GLuint *buffers) {
     const auto original = functionFrom<GlDeleteBuffersFn>(gOriginalDeleteBuffers);
-    if (original) original(count, buffers);
-    invalidateGlStateCaches();
+    if (!original) return;
+    original(count, buffers);
+
+    const EGLContext context = trackedCurrentContext();
+    if (context != EGL_NO_CONTEXT && tArrayBufferCache.valid &&
+        tArrayBufferCache.context == context &&
+        containsDeletedObject(count, buffers, tArrayBufferCache.value)) {
+        tArrayBufferCache.value = 0;
+    }
 }
 
 bool vertexArrayCacheRequested() {
@@ -486,8 +520,15 @@ void bindVertexArrayDetour(GLuint array) {
 }
 void deleteVertexArraysDetour(GLsizei count, const GLuint *arrays) {
     const auto original = functionFrom<GlDeleteVertexArraysFn>(gOriginalDeleteVertexArrays);
-    if (original) original(count, arrays);
-    invalidateGlStateCaches();
+    if (!original) return;
+    original(count, arrays);
+
+    const EGLContext context = trackedCurrentContext();
+    if (context != EGL_NO_CONTEXT && tVertexArrayCache.valid &&
+        tVertexArrayCache.context == context &&
+        containsDeletedObject(count, arrays, tVertexArrayCache.value)) {
+        tVertexArrayCache.value = 0;
+    }
 }
 
 bool framebufferCacheRequested() {
@@ -535,8 +576,17 @@ void bindFramebufferDetour(GLenum target, GLuint framebuffer) {
 }
 void deleteFramebuffersDetour(GLsizei count, const GLuint *framebuffers) {
     const auto original = functionFrom<GlDeleteFramebuffersFn>(gOriginalDeleteFramebuffers);
-    if (original) original(count, framebuffers);
-    invalidateGlStateCaches();
+    if (!original) return;
+    original(count, framebuffers);
+
+    const EGLContext context = trackedCurrentContext();
+    if (context == EGL_NO_CONTEXT || !tFramebufferCache.valid ||
+        tFramebufferCache.context != context) return;
+
+    if (containsDeletedObject(count, framebuffers, tFramebufferCache.draw))
+        tFramebufferCache.draw = 0;
+    if (containsDeletedObject(count, framebuffers, tFramebufferCache.read))
+        tFramebufferCache.read = 0;
 }
 
 void useProgramDetour(GLuint program) {
@@ -556,7 +606,7 @@ void useProgramDetour(GLuint program) {
         return;
     }
 
-    const std::uint64_t epoch = gContextEpoch.load(std::memory_order_relaxed);
+    const std::uint64_t epoch = gProgramCacheEpoch.load(std::memory_order_relaxed);
     if (tProgramCache.valid && tProgramCache.context == context &&
         tProgramCache.epoch == epoch && tProgramCache.program == program) {
         if (gTrackGlStats.load(std::memory_order_relaxed)) gSkippedProgramBinds.fetch_add(1, std::memory_order_relaxed);
@@ -574,8 +624,9 @@ void deleteProgramDetour(GLuint program) {
     const auto original = functionFrom<GlDeleteProgramFn>(gOriginalDeleteProgram);
     if (original) original(program);
 
-    // Invalidate every thread's cache, including shared EGL contexts.
-    gContextEpoch.fetch_add(1, std::memory_order_relaxed);
+    // Linking/deleting affects program bindings across shared contexts, but
+    // must not flush unrelated texture, buffer, VAO or framebuffer caches.
+    gProgramCacheEpoch.fetch_add(1, std::memory_order_relaxed);
     tProgramCache.valid = false;
 }
 
@@ -583,8 +634,9 @@ void linkProgramDetour(GLuint program) {
     const auto original = functionFrom<GlLinkProgramFn>(gOriginalLinkProgram);
     if (original) original(program);
 
-    // Linking can change a program's executable; the next bind must go through GL.
-    gContextEpoch.fetch_add(1, std::memory_order_relaxed);
+    // Linking can change a program's executable in every shared context.
+    // Invalidate only the program cache, not unrelated graphics-state caches.
+    gProgramCacheEpoch.fetch_add(1, std::memory_order_relaxed);
     tProgramCache.valid = false;
 }
 
