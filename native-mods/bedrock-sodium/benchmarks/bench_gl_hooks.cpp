@@ -411,6 +411,8 @@ static void BM_DeleteBuffersBulk(benchmark::State &state) {
     sodium::bindBufferDetour(GL_ARRAY_BUFFER, 7); // not present in the delete batch
     for (auto _ : state) {
         sodium::deleteBuffersDetour(static_cast<GLsizei>(objects.size()), objects.data());
+        // Rebind after deletion to include the one-time cache refresh for large batches.
+        sodium::bindBufferDetour(GL_ARRAY_BUFFER, 7);
         benchmark::DoNotOptimize(gGl.driverCalls);
     }
     state.SetItemsProcessed(state.iterations() * state.range(0));
@@ -423,6 +425,7 @@ static void BM_DeleteVertexArraysBulk(benchmark::State &state) {
     sodium::bindVertexArrayDetour(7); // not present in the delete batch
     for (auto _ : state) {
         sodium::deleteVertexArraysDetour(static_cast<GLsizei>(objects.size()), objects.data());
+        sodium::bindVertexArrayDetour(7);
         benchmark::DoNotOptimize(gGl.driverCalls);
     }
     state.SetItemsProcessed(state.iterations() * state.range(0));
@@ -435,6 +438,7 @@ static void BM_DeleteFramebuffersBulk(benchmark::State &state) {
     sodium::bindFramebufferDetour(GL_FRAMEBUFFER, 7); // not present in the delete batch
     for (auto _ : state) {
         sodium::deleteFramebuffersDetour(static_cast<GLsizei>(objects.size()), objects.data());
+        sodium::bindFramebufferDetour(GL_FRAMEBUFFER, 7);
         benchmark::DoNotOptimize(gGl.driverCalls);
     }
     state.SetItemsProcessed(state.iterations() * state.range(0));
