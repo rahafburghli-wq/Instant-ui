@@ -678,6 +678,7 @@ void onConfigChanged(std::string_view, std::string_view key,
         gProgramBindCache.store(enabled && gStateCallCulling.load(std::memory_order_relaxed) &&
             !gArkeDetected.load(std::memory_order_relaxed) &&
             gProgramBindCacheReady.load(std::memory_order_acquire), std::memory_order_relaxed);
+        invalidateGlStateCaches();
     } else if (key == "texture_bind_cache") {
         gManualTextureCacheOverride.store(true, std::memory_order_relaxed);
         gTextureBindCache.store(enabled && gStateCallCulling.load(std::memory_order_relaxed) &&
@@ -705,7 +706,11 @@ void onConfigChanged(std::string_view, std::string_view key,
     } else if (key == "auto_optimize") {
         gAutoOptimize.store(enabled, std::memory_order_relaxed);
         if (enabled) applyAutomaticProfile();
-        else refreshSettingsSchema();
+        else {
+            refreshActiveGlCacheMask();
+            refreshTrackGlStats();
+            refreshSettingsSchema();
+        }
         return;
     } else if (key == "scan_device") {
         applyAutomaticProfile();
