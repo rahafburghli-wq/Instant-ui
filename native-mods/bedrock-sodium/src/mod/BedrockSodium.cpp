@@ -44,6 +44,10 @@ using GlBindFramebufferFn = void (*)(GLenum, GLuint);
 using GlDeleteFramebuffersFn = void (*)(GLsizei, const GLuint *);
 using GlEnableFn = void (*)(GLenum);
 using GlDisableFn = void (*)(GLenum);
+using EglCreateWindowSurfaceFn = EGLSurface (*)(EGLDisplay, EGLConfig, EGLNativeWindowType, const EGLint *);
+using EglDestroySurfaceFn = EGLBoolean (*)(EGLDisplay, EGLSurface);
+using NativeWindowSetBuffersGeometryFn = int32_t (*)(ANativeWindow *, int32_t, int32_t, int32_t);
+
 
 constexpr std::string_view ModuleId = "bedrock_sodium.main";
 
@@ -93,6 +97,31 @@ std::atomic<std::uint64_t> gSkippedFramebufferCalls{0};
 std::atomic<float> gFps{0.0f};
 std::atomic<float> gFrameMilliseconds{0.0f};
 std::atomic<bool> gTrackGlStats{false};
+
+// Resolution scaling is deliberately opt-in. It changes the Android native
+// buffer size for the game surface, leaving the display surface to scale the
+// completed frame. The automatic controller only adjusts this when sustained
+// frame-rate samples miss the configured target.
+std::atomic<int> gRenderScalePercent{100};
+std::atomic<int> gRenderScaleMinPercent{70};
+std::atomic<int> gResolutionTargetFps{55};
+std::atomic<bool> gAdaptiveResolution{false};
+std::atomic<bool> gRenderScaleReady{false};
+std::atomic<bool> gCatalystDetected{false};
+std::atomic<bool> gAmpereDetected{false};
+std::mutex gWindowScaleMutex;
+struct NativeWindowScaleState {
+    int32_t width{};
+    int32_t height{};
+    int32_t format{};
+    std::uint32_t surfaceReferences{};
+};
+std::unordered_map<ANativeWindow *, NativeWindowScaleState> gWindowScaleStates;
+std::unordered_map<EGLSurface, ANativeWindow *> gSurfaceWindows;
+thread_local bool tApplyingWindowScale = false;
+void *gOriginalCreateWindowSurface{};
+void *gOriginalDestroySurface{};
+void *gOriginalSetBuffersGeometry{};
 
 void bumpAllGlCacheEpochs() noexcept {
     gProgramCacheEpoch.fetch_add(1, std::memory_order_acq_rel);
