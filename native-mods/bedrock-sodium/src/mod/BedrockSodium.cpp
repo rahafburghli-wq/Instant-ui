@@ -81,6 +81,7 @@ std::atomic<std::uint64_t> gTextureCacheEpoch{1};
 std::atomic<std::uint64_t> gArrayBufferCacheEpoch{1};
 std::atomic<std::uint64_t> gVertexArrayCacheEpoch{1};
 std::atomic<std::uint64_t> gFramebufferCacheEpoch{1};
+std::atomic<std::uint64_t> gCapabilityStateEpoch{1};
 std::atomic<std::uint64_t> gSkippedProgramBinds{0};
 std::atomic<std::uint64_t> gSkippedTextureCalls{0};
 std::atomic<std::uint64_t> gSkippedBufferCalls{0};
@@ -96,6 +97,7 @@ void bumpAllGlCacheEpochs() noexcept {
     gArrayBufferCacheEpoch.fetch_add(1, std::memory_order_acq_rel);
     gVertexArrayCacheEpoch.fetch_add(1, std::memory_order_acq_rel);
     gFramebufferCacheEpoch.fetch_add(1, std::memory_order_acq_rel);
+    gCapabilityStateEpoch.fetch_add(1, std::memory_order_acq_rel);
 }
 
 constexpr std::uint32_t kProgramBindCacheMask = 1u << 0;
@@ -200,6 +202,7 @@ struct FramebufferCache {
 constexpr std::size_t kCapabilityStateCount = 8;
 struct CapabilityStateCache {
     EGLContext context{EGL_NO_CONTEXT};
+    std::uint64_t epoch{};
     std::array<bool, kCapabilityStateCount> enabled{};
     std::array<bool, kCapabilityStateCount> valid{};
 };
@@ -687,11 +690,14 @@ bool resetCapabilityStateCache() noexcept {
     const EGLContext context = trackedCurrentContext();
     if (context == EGL_NO_CONTEXT) {
         tCapabilityStateCache.context = EGL_NO_CONTEXT;
+        tCapabilityStateCache.epoch = gCapabilityStateEpoch.load(std::memory_order_acquire);
         tCapabilityStateCache.valid.fill(false);
         return false;
     }
-    if (tCapabilityStateCache.context != context) {
+    const std::uint64_t epoch = gCapabilityStateEpoch.load(std::memory_order_acquire);
+    if (tCapabilityStateCache.context != context || tCapabilityStateCache.epoch != epoch) {
         tCapabilityStateCache.context = context;
+        tCapabilityStateCache.epoch = epoch;
         tCapabilityStateCache.valid.fill(false);
     }
     return true;
