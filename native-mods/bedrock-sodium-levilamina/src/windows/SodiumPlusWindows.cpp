@@ -179,7 +179,7 @@ std::atomic<std::uint64_t> gSkippedDescriptorHeapCalls{0};
 
 HWND gOverlayWindow = nullptr;
 std::mutex gHudTextMutex;
-std::wstring gHudText = L"Sodium+ 3.0.1 | Waiting for frames";
+std::wstring gHudText = L"Sodium+ 3.0.0 | Waiting for frames";
 
 std::int64_t nowNs() {
     return std::chrono::duration_cast<std::chrono::nanoseconds>(
@@ -1020,7 +1020,7 @@ void refreshHudText() {
     std::wostringstream text;
     text.setf(std::ios::fixed);
     text.precision(1);
-    text << L"Sodium+ 3.0.1   " << gFramesPerSecond.load(std::memory_order_relaxed)
+    text << L"Sodium+ 3.0.0   " << gFramesPerSecond.load(std::memory_order_relaxed)
          << L" FPS   " << gFrameTimeMs.load(std::memory_order_relaxed) << L" ms";
     if (gHudShowStateStats.load(std::memory_order_relaxed)) {
         const auto pso = gSkippedPipelineStateCalls.load(std::memory_order_relaxed);
@@ -1197,7 +1197,7 @@ void installModuleHooks() {
 }
 
 DWORD WINAPI initializeThreadProc(void*) {
-    logLine(L"Sodium+ 3.0.1 LeviLamina Windows x64 client loaded.");
+    logLine(L"Sodium+ 3.0.0 LeviLamina Windows x64 client loaded.");
     writeDefaultConfig();
     scanWindowsPerformanceProfile();
 
