@@ -22,6 +22,8 @@ extern std::atomic<bool> gVertexArrayBindCache;
 extern std::atomic<bool> gVertexArrayBindCacheReady;
 extern std::atomic<bool> gFramebufferBindCache;
 extern std::atomic<bool> gFramebufferBindCacheReady;
+extern std::atomic<bool> gPipelineStateCache;
+extern std::atomic<bool> gPipelineStateCacheReady;
 
 extern void *gOriginalSwapBuffers;
 extern void *gOriginalSwapInterval;
@@ -39,6 +41,8 @@ extern void *gOriginalBindVertexArray;
 extern void *gOriginalDeleteVertexArrays;
 extern void *gOriginalBindFramebuffer;
 extern void *gOriginalDeleteFramebuffers;
+extern void *gOriginalEnable;
+extern void *gOriginalDisable;
 
 void refreshActiveGlCacheMask() noexcept;
 void refreshTrackGlStats() noexcept;
@@ -59,5 +63,7 @@ void bindVertexArrayDetour(GLuint array);
 void deleteVertexArraysDetour(GLsizei count, const GLuint *arrays);
 void bindFramebufferDetour(GLenum target, GLuint framebuffer);
 void deleteFramebuffersDetour(GLsizei count, const GLuint *framebuffers);
+void enableDetour(GLenum capability);
+void disableDetour(GLenum capability);
 
 } // namespace bedrock_sodium::detail
