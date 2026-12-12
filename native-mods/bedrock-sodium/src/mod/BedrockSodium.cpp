@@ -197,7 +197,7 @@ struct FramebufferCache {
     std::uint64_t epoch{};
     bool valid{};
 };
-constexpr std::size_t kCapabilityStateCount = 9;
+constexpr std::size_t kCapabilityStateCount = 8;
 struct CapabilityStateCache {
     EGLContext context{EGL_NO_CONTEXT};
     std::array<bool, kCapabilityStateCount> enabled{};
@@ -673,9 +673,8 @@ int capabilityStateIndex(GLenum capability) noexcept {
         case GL_POLYGON_OFFSET_FILL: return 3;
         case GL_SAMPLE_ALPHA_TO_COVERAGE: return 4;
         case GL_SAMPLE_COVERAGE: return 5;
-        case GL_SCISSOR_TEST: return 6;
-        case GL_STENCIL_TEST: return 7;
-        case GL_RASTERIZER_DISCARD: return 8;
+        case GL_STENCIL_TEST: return 6;
+        case GL_RASTERIZER_DISCARD: return 7;
         default: return -1;
     }
 }
@@ -1090,7 +1089,7 @@ void refreshSettingsSchema() {
 
     addInfoNode(schema, "pipeline_state_cache_scope", "graphics",
                 "Additional graphics-state caching",
-                "Skips repeated enable/disable calls for safe, non-indexed GLES capabilities (depth, cull, scissor, stencil and related states). It does not skip draw calls or hide entities.");
+                "Skips repeated enable/disable calls for selected non-indexed GLES capabilities (depth, cull, stencil and related states). Indexed scissor and blend state are deliberately excluded. It does not skip draw calls or hide entities.");
 
     addInfoNode(schema, "entity_culling_status", "graphics", "Entity / block-entity culling",
                 "Not enabled: the current safe hook set does not expose Bedrock's entity visibility list. Sodium+ will not hide entities or block entities through generic GL calls.");
