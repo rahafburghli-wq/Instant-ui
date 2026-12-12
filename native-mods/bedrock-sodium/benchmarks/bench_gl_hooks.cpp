@@ -377,8 +377,8 @@ static void BM_ContextSwitchRebind(benchmark::State &state) {
 }
 BENCHMARK(BM_ContextSwitchRebind);
 
-// Texture streaming: each glDeleteTextures bumps the global epoch and resets
-// the 64-unit texture cache before the next bind.
+// Texture streaming: each glDeleteTextures advances the texture epoch and resets
+// the 64-unit texture cache before the next bind, without flushing other categories.
 static void BM_DeleteTexturesRebind(benchmark::State &state) {
     installFakeDriver(true);
     constexpr int kDeletes = 256;
