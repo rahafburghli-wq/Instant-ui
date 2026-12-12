@@ -1249,6 +1249,9 @@ void onConfigChanged(std::string_view, std::string_view key,
     } else if (key == "adaptive_resolution") {
         gAdaptiveResolution.store(enabled && gRenderScaleReady.load(std::memory_order_acquire) &&
             !externalResolutionControllerPresent(), std::memory_order_relaxed);
+    } else if (key == "thermal_aware_resolution") {
+        gThermalAwareResolution.store(enabled, std::memory_order_relaxed);
+        if (!enabled) gThermalStatus.store(-1, std::memory_order_relaxed);
     } else if (key == "resolution_target_fps") {
         try {
             gResolutionTargetFps.store(
@@ -1524,6 +1527,18 @@ void refreshSettingsSchema() {
     adaptiveResolutionNode.hasCurrentValue = true;
     schema.node(std::move(adaptiveResolutionNode));
 
+    pl::modmenu::ConfigNodeV2 thermalAwareNode;
+    thermalAwareNode.id = "thermal_aware_resolution";
+    thermalAwareNode.key = "thermal_aware_resolution";
+    thermalAwareNode.category = "graphics";
+    thermalAwareNode.title = "Thermal-aware resolution";
+    thermalAwareNode.description = "When Android reports severe thermal throttling, reduce resolution more aggressively. Uses Android's API-30 thermal service when available; it never changes CPU/GPU clocks or bypasses system thermal controls.";
+    thermalAwareNode.type = pl::modmenu::ConfigControlTypeV2::Toggle;
+    thermalAwareNode.defaultValue = "true";
+    thermalAwareNode.currentValue = gThermalAwareResolution.load(std::memory_order_relaxed) ? "true" : "false";
+    thermalAwareNode.hasCurrentValue = true;
+    schema.node(std::move(thermalAwareNode));
+
     pl::modmenu::ConfigNodeV2 targetFpsNode;
     targetFpsNode.id = "resolution_target_fps";
     targetFpsNode.key = "resolution_target_fps";
@@ -1563,6 +1578,11 @@ void refreshSettingsSchema() {
         : " | No competing resolution controller detected.";
     addInfoNode(schema, "render_scale_status", "graphics", "Resolution-scaling status",
                 renderScaleStatus);
+    addInfoNode(schema, "thermal_status", "graphics", "Android thermal status",
+                std::string("Thermal service: ") +
+                (gThermalApiReady.load(std::memory_order_relaxed)
+                    ? thermalStatusName(gThermalStatus.load(std::memory_order_relaxed))
+                    : "not available on this Android/API build"));
 
     pl::modmenu::ConfigNodeV2 stateCullNode;
     stateCullNode.id = "state_call_culling";
@@ -1773,6 +1793,7 @@ bool BedrockSodiumMod::installHooks() {
     if (!mAndroidLibrary) {
         mAndroidLibrary = dlopen("libandroid.so", RTLD_NOW | RTLD_LOCAL);
     }
+    detail::initializeThermalApi(mAndroidLibrary);
     if (!mEglLibrary) {
         const char *error = dlerror();
         mSelf.getLogger().error("Could not open libEGL.so: {}",
@@ -2024,6 +2045,11 @@ void BedrockSodiumMod::closeGraphicsLibraries() {
         dlclose(mEglLibrary);
         mEglLibrary = nullptr;
     }
+    detail::releaseThermalManager();
+    detail::gThermalApiReady.store(false, std::memory_order_release);
+    detail::gThermalAcquireManager = nullptr;
+    detail::gThermalReleaseManager = nullptr;
+    detail::gThermalGetCurrentStatus = nullptr;
     if (mAndroidLibrary) {
         dlclose(mAndroidLibrary);
         mAndroidLibrary = nullptr;
