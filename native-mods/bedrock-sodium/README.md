@@ -21,6 +21,7 @@ The thresholds account for Android reporting somewhat less usable memory than th
 - Redundant glBindBuffer calls are cached only for GL_ARRAY_BUFFER; all other buffer targets always pass through unchanged.
 - Redundant glBindVertexArray calls can be skipped with context and deletion invalidation.
 - Redundant glBindFramebuffer calls can be skipped while read and draw framebuffer bindings are tracked independently.
+- Repeated glEnable/glDisable calls can be skipped for a conservative set of non-indexed GLES capabilities (cull, depth, scissor, stencil and related toggles). GL_BLEND is intentionally excluded because indexed blend state can be modified through separate GLES entry points.
 - All state caches are invalidated on context changes and the relevant object deletions. Each cache stays off if its complete hook set does not install.
 - Manual settings can override either cache independently. Disable the texture cache first if textures flicker, appear stale or render incorrectly.
 
@@ -34,6 +35,7 @@ These caches are experimental optimizations of redundant state-setting calls, no
 - Skip redundant GL program binds.
 - Skip redundant GL texture binds.
 - Skip redundant GL array-buffer, vertex-array and framebuffer binds.
+- Skip repeated enable/disable state changes for supported GLES capabilities.
 - Automatic optimization and a reset button to clear manual overrides.
 
 The "Optimize HUD / UI graphics state" switch controls the shared GL caches. On supported Balanced / Maximum FPS profiles they can be enabled automatically. The cache applies globally to the renderer, so it may also reduce redundant state changes in HUD/menu passes, but it is not a selective HUD optimization or entity/widget culling. Arke compatibility forces the caches off.
@@ -91,6 +93,7 @@ This build contains **no entity frustum culling**, **no chunk-material cache**, 
 ## Sodium+ 3.0.0 hot-path changes
 
 - The active GL cache set is published as one atomic bitmask, so each hooked GL operation checks one cache-state value instead of repeatedly loading module, setting and hook-readiness flags.
+- Repeated capability toggles for selected GLES states are cached per EGL context; unknown and indexed-only state paths always pass through.
 - The current EGL context is read from the thread-local context tracked by the `eglMakeCurrent` hook; the EGL query remains as a safe fallback when no context has been tracked.
 - GL skip counters do not perform atomic increments unless both the Sodium+ FPS overlay and its optional GL-statistics display are enabled.
 - Turning a cache or the module off invalidates cached state at the transition. Disabled hooks then pass through without repeatedly invalidating the same TLS cache on every call.
@@ -112,6 +115,7 @@ What they measure:
 - `BM_BindTexturePassthrough`: the cost of a detour when its cache is off.
 - `BM_ContextSwitchRebind`, `BM_DeleteTexturesRebind`: cache invalidation after `eglMakeCurrent` and `glDeleteTextures`, including the `glGetIntegerv` re-queries.
 - `BM_DeleteBuffersBulk`, `BM_DeleteVertexArraysBulk`, `BM_DeleteFramebuffersBulk`: hook cost for deletion batches of 1, 64, 1,024 and 16,384 object names, guarding against linear scans on world-resource cleanup.
+- `BM_EnableDisable`: cost of redundant and changing capability toggles through the new non-indexed state cache.
 
 The fake driver costs almost nothing, so these numbers are Sodium+'s own overhead only. They do not include the time a real driver saves when a call is skipped, and they are not an FPS measurement.
 
