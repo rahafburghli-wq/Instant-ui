@@ -1,4 +1,4 @@
-# Sodium+ 3.0.0 (ARM64 LeviPack)
+# Sodium+ 3.0.1 (ARM64 LeviPack)
 
 Native Bedrock/LeviLauncher performance mod with device-aware maximum-FPS profiles and editable manual settings.
 
@@ -88,7 +88,7 @@ The Android artifact uses EGL/OpenGL ES and the Android preloader. The separate 
 This build contains **no entity frustum culling**, **no chunk-material cache**, and **no chunk-renderer hooks or chunk-rendering modifications**. Bedrock's normal entity and chunk rendering paths are left intact. The existing GL state-call cache only skips redundant graphics-state binding calls; it does not skip entity or block rendering.
 
 
-## Sodium+ 3.0.0 hot-path changes
+## Sodium+ 3.0.1 hot-path changes
 
 - The active GL cache set is published as one atomic bitmask, so each hooked GL operation checks one cache-state value instead of repeatedly loading module, setting and hook-readiness flags.
 - The current EGL context is read from the thread-local context tracked by the `eglMakeCurrent` hook; the EGL query remains as a safe fallback when no context has been tracked.
