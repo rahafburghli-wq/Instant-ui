@@ -1,4 +1,4 @@
-# Sodium+ 3.0.1 (ARM64 LeviPack)
+# Sodium+ 3.0.0 (ARM64 LeviPack)
 
 Native Bedrock/LeviLauncher performance mod with device-aware maximum-FPS profiles and editable manual settings.
 
@@ -88,7 +88,7 @@ The Android artifact uses EGL/OpenGL ES and the Android preloader. The separate 
 This build contains **no entity frustum culling**, **no chunk-material cache**, and **no chunk-renderer hooks or chunk-rendering modifications**. Bedrock's normal entity and chunk rendering paths are left intact. The existing GL state-call cache only skips redundant graphics-state binding calls; it does not skip entity or block rendering.
 
 
-## Sodium+ 3.0.1 hot-path changes
+## Sodium+ 3.0.0 hot-path changes
 
 - The active GL cache set is published as one atomic bitmask, so each hooked GL operation checks one cache-state value instead of repeatedly loading module, setting and hook-readiness flags.
 - The current EGL context is read from the thread-local context tracked by the `eglMakeCurrent` hook; the EGL query remains as a safe fallback when no context has been tracked.
@@ -98,7 +98,7 @@ This build contains **no entity frustum culling**, **no chunk-material cache**, 
 These changes reduce Sodium+'s own per-call overhead. They do not guarantee a specific FPS increase, and they cannot reclaim GPU or memory resources used by other apps such as YouTube. Test on the same device, world, render settings and background-app state when comparing builds.
 
 
-## Scoped resource-deletion invalidation (3.0.1)
+## Scoped resource-deletion invalidation (3.0.0)
 
 Deleting a texture, buffer, vertex array, or framebuffer no longer flushes every GL state cache. Sodium+ maintains a separate object epoch for each cache category so other caches remain hot. The current thread also preserves unaffected cached bindings; texture deletion keeps the known active texture unit and unit limit, avoiding repeat driver queries. Epoch changes still invalidate that resource category across threads that share EGL contexts, so deleted names cannot be reused from stale cache state. Program link/delete invalidation is isolated to the program cache. Context changes and settings transitions still invalidate all applicable caches.
 
