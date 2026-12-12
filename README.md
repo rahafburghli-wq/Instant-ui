@@ -3,7 +3,7 @@
 Two separate components for Minecraft Bedrock 1.26.70 on LeviLauncher Android:
 
 - **Instant UI** — resource pack that sets supported UI screen/container transition times and loading-bar animation timing to zero.
-- **Sodium+ 2.1.9** — native performance mod with device-aware profiles, editable manual settings, and redundant graphics-state caches.
+- **Sodium+ 3.0.0** — native performance mod with device-aware profiles, editable manual settings, and lower-overhead graphics-state caches.
 
 ## Instant UI
 
@@ -14,16 +14,20 @@ Build and test with Python 3.10+:
 
 This changes UI animation timing only. It does not shorten world loading, network delays, server responses, resource downloads or Minecraft initialization.
 
-## Sodium+ 2.1.9
+## Sodium+ 3.0.0
 
 - **Android ARM64:** LeviLauncher native preloader, Bedrock 1.26.70, packaged as a `.levipack`.
 - **Windows x64:** LeviLamina 26.60.x / Minecraft client 1.26.60.5, packaged as a ZIP.
-- Android uses EGL/OpenGL ES state caches and device-aware profiles.
-- Windows uses D3D12 command-list state caching and a hardware profile.
-- Manual settings remain available; optional FPS overlays are off by default.
+- Android uses EGL/OpenGL ES cache fast paths and device-aware profiles.
+- Windows uses a per-command-list D3D12 state cache with an owner-thread fast path and a safe cross-thread fallback.
+- Optional FPS overlays and their atomic statistics counters are off by default.
 
 ### Rendering scope
 
-This rollback removes entity frustum culling and the chunk-material/chunk-render cache experiments completely. Sodium+ does **not** hook entity rendering or chunk rendering. The game's normal entity, block-entity and chunk-rendering paths are left intact. The remaining GL/D3D12 optimizations only skip redundant graphics-state setup calls.
+Sodium+ 3.0.0 contains **no entity frustum culling**, **no chunk-material cache**, and **no chunk-renderer hooks**. Normal entity, block-entity and chunk rendering remain on Bedrock's original paths. The graphics optimizations only skip redundant graphics-state setup calls.
 
-CI verifies native builds and package layouts. It does not prove a specific real-device FPS increase; actual performance must be measured in-game.
+### Performance expectations
+
+The 3.0.0 changes reduce the CPU overhead inside Sodium+'s own hooks. They do not overclock the phone, bypass thermal limits, or create extra GPU capacity. Apps such as YouTube can compete with Minecraft for system memory, CPU scheduling and GPU/video resources, so an in-game comparison needs to use the same background-app state.
+
+GitHub Actions compilation and package checks confirm that the modules build and package correctly. They do not substitute for FPS and frame-time testing on real Android and Windows devices.
