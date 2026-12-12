@@ -370,12 +370,6 @@ void invalidateTextureCache() {
     tTextureCache.activeUnitValid = false;
 }
 
-// GL object deletion automatically unbinds matching objects in the current
-// context. This lookup is used only for the small single-binding caches.
-bool containsDeletedObject(GLsizei count, const GLuint *objects, GLuint object) noexcept {
-    if (object == 0 || count <= 0 || objects == nullptr) return false;
-    return std::find(objects, objects + count, object) != objects + count;
-}
 void activeTextureDetour(GLenum texture) {
     const auto original = functionFrom<GlActiveTextureFn>(gOriginalActiveTexture);
     if (!original) return;
@@ -509,14 +503,14 @@ void deleteBuffersDetour(GLsizei count, const GLuint *buffers) {
     original(count, buffers);
     if (count <= 0 || buffers == nullptr) return;
 
+    // Deletion batches can contain thousands of chunk buffers. Do not scan
+    // the caller's entire array in this hot path; invalidate only this cache.
     const EGLContext context = trackedCurrentContext();
-    if (context == EGL_NO_CONTEXT) return;
     const std::uint64_t epoch =
         gArrayBufferCacheEpoch.fetch_add(1, std::memory_order_acq_rel) + 1;
-    if (tArrayBufferCache.valid && tArrayBufferCache.context == context) {
-        if (containsDeletedObject(count, buffers, tArrayBufferCache.value))
-            tArrayBufferCache.value = 0;
+    if (context != EGL_NO_CONTEXT && tArrayBufferCache.context == context) {
         tArrayBufferCache.epoch = epoch;
+        tArrayBufferCache.valid = false;
     }
 }
 
@@ -549,14 +543,15 @@ void deleteVertexArraysDetour(GLsizei count, const GLuint *arrays) {
     original(count, arrays);
     if (count <= 0 || arrays == nullptr) return;
 
+    // VAO deletion can also arrive as a large batch while world resources are
+    // retired. A category-only invalidation keeps hook cost independent of
+    // the number of deleted names.
     const EGLContext context = trackedCurrentContext();
-    if (context == EGL_NO_CONTEXT) return;
     const std::uint64_t epoch =
         gVertexArrayCacheEpoch.fetch_add(1, std::memory_order_acq_rel) + 1;
-    if (tVertexArrayCache.valid && tVertexArrayCache.context == context) {
-        if (containsDeletedObject(count, arrays, tVertexArrayCache.value))
-            tVertexArrayCache.value = 0;
+    if (context != EGL_NO_CONTEXT && tVertexArrayCache.context == context) {
         tVertexArrayCache.epoch = epoch;
+        tVertexArrayCache.valid = false;
     }
 }
 
@@ -609,16 +604,13 @@ void deleteFramebuffersDetour(GLsizei count, const GLuint *framebuffers) {
     original(count, framebuffers);
     if (count <= 0 || framebuffers == nullptr) return;
 
+    // Invalidate read/draw state without searching a potentially large batch.
     const EGLContext context = trackedCurrentContext();
-    if (context == EGL_NO_CONTEXT) return;
     const std::uint64_t epoch =
         gFramebufferCacheEpoch.fetch_add(1, std::memory_order_acq_rel) + 1;
-    if (tFramebufferCache.valid && tFramebufferCache.context == context) {
-        if (containsDeletedObject(count, framebuffers, tFramebufferCache.draw))
-            tFramebufferCache.draw = 0;
-        if (containsDeletedObject(count, framebuffers, tFramebufferCache.read))
-            tFramebufferCache.read = 0;
+    if (context != EGL_NO_CONTEXT && tFramebufferCache.context == context) {
         tFramebufferCache.epoch = epoch;
+        tFramebufferCache.valid = false;
     }
 }
 
