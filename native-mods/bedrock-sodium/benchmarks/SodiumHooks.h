@@ -1,0 +1,60 @@
+// Declarations of the Sodium+ hook internals defined in src/mod/BedrockSodium.cpp.
+// They have external linkage in bedrock_sodium::detail, so the benchmarks can
+// drive the detours exactly as the hook trampolines do on device.
+#pragma once
+
+#include <EGL/egl.h>
+#include <GLES3/gl3.h>
+
+#include <atomic>
+#include <string_view>
+
+namespace bedrock_sodium::detail {
+
+extern std::atomic<bool> gModuleEnabled;
+extern std::atomic<bool> gProgramBindCache;
+extern std::atomic<bool> gProgramBindCacheReady;
+extern std::atomic<bool> gTextureBindCache;
+extern std::atomic<bool> gTextureBindCacheReady;
+extern std::atomic<bool> gBufferBindCache;
+extern std::atomic<bool> gBufferBindCacheReady;
+extern std::atomic<bool> gVertexArrayBindCache;
+extern std::atomic<bool> gVertexArrayBindCacheReady;
+extern std::atomic<bool> gFramebufferBindCache;
+extern std::atomic<bool> gFramebufferBindCacheReady;
+
+extern void *gOriginalSwapBuffers;
+extern void *gOriginalSwapInterval;
+extern void *gOriginalMakeCurrent;
+extern void *gOriginalDestroyContext;
+extern void *gOriginalUseProgram;
+extern void *gOriginalDeleteProgram;
+extern void *gOriginalLinkProgram;
+extern void *gOriginalActiveTexture;
+extern void *gOriginalBindTexture;
+extern void *gOriginalDeleteTextures;
+extern void *gOriginalBindBuffer;
+extern void *gOriginalDeleteBuffers;
+extern void *gOriginalBindVertexArray;
+extern void *gOriginalDeleteVertexArrays;
+extern void *gOriginalBindFramebuffer;
+extern void *gOriginalDeleteFramebuffers;
+
+void refreshActiveGlCacheMask() noexcept;
+void refreshTrackGlStats() noexcept;
+void invalidateGlStateCaches();
+
+EGLBoolean swapBuffersDetour(EGLDisplay display, EGLSurface surface);
+EGLBoolean swapIntervalDetour(EGLDisplay display, EGLint interval);
+EGLBoolean makeCurrentDetour(EGLDisplay display, EGLSurface draw,
+                             EGLSurface read, EGLContext context);
+void useProgramDetour(GLuint program);
+void linkProgramDetour(GLuint program);
+void activeTextureDetour(GLenum texture);
+void bindTextureDetour(GLenum target, GLuint texture);
+void deleteTexturesDetour(GLsizei count, const GLuint *textures);
+void bindBufferDetour(GLenum target, GLuint buffer);
+void bindVertexArrayDetour(GLuint array);
+void bindFramebufferDetour(GLenum target, GLuint framebuffer);
+
+} // namespace bedrock_sodium::detail
