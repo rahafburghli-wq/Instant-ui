@@ -1093,6 +1093,10 @@ void linkProgramDetour(GLuint program) {
 
 void onModuleToggle(std::string_view, bool enabled) {
     gModuleEnabled.store(enabled, std::memory_order_relaxed);
+    if (!enabled) {
+        gAdaptiveResolution.store(false, std::memory_order_relaxed);
+        setRenderScalePercent(100);
+    }
     refreshActiveGlCacheMask();
     refreshTrackGlStats();
     invalidateGlStateCaches();
@@ -1160,6 +1164,34 @@ void onConfigChanged(std::string_view, std::string_view key,
                                 std::memory_order_relaxed);
         } catch (...) {
             // Ignore malformed UI values and keep the last valid interval.
+        }
+    } else if (key == "render_scale_percent") {
+        try {
+            const int percent = std::clamp(std::stoi(std::string(value)), 50, 100);
+            gAdaptiveResolution.store(false, std::memory_order_relaxed);
+            setRenderScalePercent(percent);
+        } catch (...) {
+            // Ignore malformed values and keep the last valid render scale.
+        }
+    } else if (key == "adaptive_resolution") {
+        gAdaptiveResolution.store(enabled && gRenderScaleReady.load(std::memory_order_acquire) &&
+            !externalResolutionControllerPresent(), std::memory_order_relaxed);
+    } else if (key == "resolution_target_fps") {
+        try {
+            gResolutionTargetFps.store(
+                std::clamp(std::stoi(std::string(value)), 30, 60),
+                std::memory_order_relaxed);
+        } catch (...) {
+            // Keep the last valid target.
+        }
+    } else if (key == "resolution_min_percent") {
+        try {
+            const int minimum = std::clamp(std::stoi(std::string(value)), 50, 90);
+            gRenderScaleMinPercent.store(minimum, std::memory_order_relaxed);
+            const int current = gRenderScalePercent.load(std::memory_order_relaxed);
+            if (current < minimum) setRenderScalePercent(minimum);
+        } catch (...) {
+            // Keep the last valid minimum.
         }
     } else if (key == "state_call_culling") {
         gStateCallCulling.store(enabled, std::memory_order_relaxed);
@@ -1230,6 +1262,10 @@ void onConfigChanged(std::string_view, std::string_view key,
         gManualBufferCacheOverride.store(false, std::memory_order_relaxed);
         gManualVertexArrayCacheOverride.store(false, std::memory_order_relaxed);
         gManualFramebufferCacheOverride.store(false, std::memory_order_relaxed);
+        gAdaptiveResolution.store(false, std::memory_order_relaxed);
+        gRenderScaleMinPercent.store(70, std::memory_order_relaxed);
+        gResolutionTargetFps.store(55, std::memory_order_relaxed);
+        setRenderScalePercent(100);
         gStateCallCulling.store(true, std::memory_order_relaxed);
         if (gAutoOptimize.load(std::memory_order_relaxed)) {
             applyAutomaticProfile();
@@ -1384,6 +1420,76 @@ void refreshSettingsSchema() {
     vsyncNode.currentValue = gDisableVsync.load(std::memory_order_relaxed) ? "true" : "false";
     vsyncNode.hasCurrentValue = true;
     schema.node(std::move(vsyncNode));
+
+    pl::modmenu::ConfigNodeV2 renderScaleNode;
+    renderScaleNode.id = "render_scale_percent";
+    renderScaleNode.key = "render_scale_percent";
+    renderScaleNode.category = "graphics";
+    renderScaleNode.title = "Render resolution scale";
+    renderScaleNode.description = externalResolutionControllerPresent()
+        ? "Catalyst or Ampere Lite was detected. Sodium+ leaves render scaling to the companion to avoid applying two resolution scalers."
+        : "Changes the Android game-surface buffer size. Lower values can reduce GPU pixel work, but may soften the whole screen, including menus. Default is 100%.";
+    renderScaleNode.type = pl::modmenu::ConfigControlTypeV2::SliderInt;
+    renderScaleNode.defaultValue = "100";
+    renderScaleNode.currentValue = std::to_string(gRenderScalePercent.load(std::memory_order_relaxed));
+    renderScaleNode.minValue = "50";
+    renderScaleNode.maxValue = "100";
+    renderScaleNode.step = "5";
+    renderScaleNode.unit = "%";
+    renderScaleNode.hasCurrentValue = true;
+    schema.node(std::move(renderScaleNode));
+
+    pl::modmenu::ConfigNodeV2 adaptiveResolutionNode;
+    adaptiveResolutionNode.id = "adaptive_resolution";
+    adaptiveResolutionNode.key = "adaptive_resolution";
+    adaptiveResolutionNode.category = "graphics";
+    adaptiveResolutionNode.title = "Adaptive render resolution";
+    adaptiveResolutionNode.description = "Gradually lowers resolution after two low-FPS samples and raises it after four stable high-FPS samples. Requires all EGL/native-window hooks and is paused when Catalyst or Ampere Lite is detected.";
+    adaptiveResolutionNode.type = pl::modmenu::ConfigControlTypeV2::Toggle;
+    adaptiveResolutionNode.defaultValue = "false";
+    adaptiveResolutionNode.currentValue = gAdaptiveResolution.load(std::memory_order_relaxed) ? "true" : "false";
+    adaptiveResolutionNode.hasCurrentValue = true;
+    schema.node(std::move(adaptiveResolutionNode));
+
+    pl::modmenu::ConfigNodeV2 targetFpsNode;
+    targetFpsNode.id = "resolution_target_fps";
+    targetFpsNode.key = "resolution_target_fps";
+    targetFpsNode.category = "graphics";
+    targetFpsNode.title = "Adaptive resolution target";
+    targetFpsNode.description = "Target FPS used by Sodium+'s automatic render-resolution controller.";
+    targetFpsNode.type = pl::modmenu::ConfigControlTypeV2::SliderInt;
+    targetFpsNode.defaultValue = "55";
+    targetFpsNode.currentValue = std::to_string(gResolutionTargetFps.load(std::memory_order_relaxed));
+    targetFpsNode.minValue = "30";
+    targetFpsNode.maxValue = "60";
+    targetFpsNode.step = "5";
+    targetFpsNode.unit = "FPS";
+    targetFpsNode.hasCurrentValue = true;
+    schema.node(std::move(targetFpsNode));
+
+    pl::modmenu::ConfigNodeV2 minimumScaleNode;
+    minimumScaleNode.id = "resolution_min_percent";
+    minimumScaleNode.key = "resolution_min_percent";
+    minimumScaleNode.category = "graphics";
+    minimumScaleNode.title = "Minimum adaptive resolution";
+    minimumScaleNode.description = "Lower bound used only by Adaptive render resolution.";
+    minimumScaleNode.type = pl::modmenu::ConfigControlTypeV2::SliderInt;
+    minimumScaleNode.defaultValue = "70";
+    minimumScaleNode.currentValue = std::to_string(gRenderScaleMinPercent.load(std::memory_order_relaxed));
+    minimumScaleNode.minValue = "50";
+    minimumScaleNode.maxValue = "90";
+    minimumScaleNode.step = "5";
+    minimumScaleNode.unit = "%";
+    minimumScaleNode.hasCurrentValue = true;
+    schema.node(std::move(minimumScaleNode));
+
+    std::string renderScaleStatus = "Native-window hooks: ";
+    renderScaleStatus += gRenderScaleReady.load(std::memory_order_relaxed) ? "ready" : "unavailable";
+    renderScaleStatus += externalResolutionControllerPresent()
+        ? " | External resolution controller detected; Sodium+ scaling paused."
+        : " | No competing resolution controller detected.";
+    addInfoNode(schema, "render_scale_status", "graphics", "Resolution-scaling status",
+                renderScaleStatus);
 
     pl::modmenu::ConfigNodeV2 stateCullNode;
     stateCullNode.id = "state_call_culling";
