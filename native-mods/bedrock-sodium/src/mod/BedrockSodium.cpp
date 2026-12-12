@@ -403,6 +403,55 @@ void setRenderScalePercent(int percent) noexcept {
     applyRenderScaleToTrackedWindows();
 }
 
+void initializeThermalApi(void *androidLibrary) noexcept {
+    gThermalAcquireManager = androidLibrary
+        ? dlsym(androidLibrary, "AThermal_acquireManager") : nullptr;
+    gThermalReleaseManager = androidLibrary
+        ? dlsym(androidLibrary, "AThermal_releaseManager") : nullptr;
+    gThermalGetCurrentStatus = androidLibrary
+        ? dlsym(androidLibrary, "AThermal_getCurrentThermalStatus") : nullptr;
+    const bool ready = gThermalAcquireManager && gThermalReleaseManager &&
+                       gThermalGetCurrentStatus;
+    gThermalApiReady.store(ready, std::memory_order_release);
+    if (!ready) gThermalStatus.store(-1, std::memory_order_relaxed);
+}
+
+void releaseThermalManager() noexcept {
+    std::lock_guard<std::mutex> lock(gThermalMutex);
+    const auto release = functionFrom<ThermalReleaseManagerFn>(gThermalReleaseManager);
+    if (gThermalManager && release) release(gThermalManager);
+    gThermalManager = nullptr;
+    gThermalStatus.store(-1, std::memory_order_relaxed);
+}
+
+int queryThermalStatus() noexcept {
+    if (!gThermalApiReady.load(std::memory_order_acquire)) return -1;
+    const auto acquire = functionFrom<ThermalAcquireManagerFn>(gThermalAcquireManager);
+    const auto getStatus = functionFrom<ThermalGetCurrentStatusFn>(gThermalGetCurrentStatus);
+    if (!acquire || !getStatus) return -1;
+
+    std::lock_guard<std::mutex> lock(gThermalMutex);
+    if (!gThermalManager) gThermalManager = acquire();
+    if (!gThermalManager) return -1;
+    const int status = getStatus(gThermalManager);
+    if (status < 0 || status > 6) return -1;
+    gThermalStatus.store(status, std::memory_order_relaxed);
+    return status;
+}
+
+const char *thermalStatusName(int status) noexcept {
+    switch (status) {
+        case 0: return "none";
+        case 1: return "light";
+        case 2: return "moderate";
+        case 3: return "severe";
+        case 4: return "critical";
+        case 5: return "emergency";
+        case 6: return "shutdown";
+        default: return "unsupported";
+    }
+}
+
 void updateAdaptiveResolution(float fps) noexcept {
     static int lowFrameWindows = 0;
     static int highFrameWindows = 0;
@@ -417,7 +466,20 @@ void updateAdaptiveResolution(float fps) noexcept {
     const int target = std::clamp(gResolutionTargetFps.load(std::memory_order_relaxed), 30, 60);
     const int current = gRenderScalePercent.load(std::memory_order_relaxed);
     const int minimum = std::clamp(gRenderScaleMinPercent.load(std::memory_order_relaxed), 50, 90);
-    if (fps < static_cast<float>(target - 3)) {
+    const int thermalStatus = gThermalAwareResolution.load(std::memory_order_relaxed)
+        ? queryThermalStatus() : -1;
+    if (thermalStatus >= 4) {
+        lowFrameWindows = highFrameWindows = 0;
+        setRenderScalePercent(minimum);
+        return;
+    }
+    if (thermalStatus == 3) {
+        lowFrameWindows = highFrameWindows = 0;
+        setRenderScalePercent(std::max(minimum, current - 5));
+        return;
+    }
+    if (thermalStatus == 2) highFrameWindows = 0;
+    if (fps < static_cast<float>(target - 3) || thermalStatus == 2) {
         ++lowFrameWindows;
         highFrameWindows = 0;
     } else if (fps > static_cast<float>(target + 5)) {
