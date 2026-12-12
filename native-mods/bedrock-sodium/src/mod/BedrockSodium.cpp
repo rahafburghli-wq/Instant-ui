@@ -1610,6 +1610,12 @@ bool BedrockSodiumMod::enable() {
         std::filesystem::exists(modsDirectory / "arke", filesystemError) &&
         !filesystemError;
     detail::gArkeDetected.store(arkeDetected, std::memory_order_relaxed);
+    detail::detectRenderCompanions(modsDirectory, mSelf.getModDir());
+    if (detail::gCatalystDetected.load(std::memory_order_relaxed) ||
+        detail::gAmpereDetected.load(std::memory_order_relaxed)) {
+        mSelf.getLogger().info(
+            "Catalyst/Ampere Lite companion detected; Sodium+ will not apply a second render-resolution scaler");
+    }
     if (arkeDetected) {
         mSelf.getLogger().warn(
             "Arke detected: Sodium+ will keep redundant GL state-call caches disabled for shader compatibility");
@@ -1691,6 +1697,9 @@ bool BedrockSodiumMod::installHooks() {
     if (!mGlesFallbackLibrary) {
         mGlesFallbackLibrary = dlopen("libGLESv2.so", RTLD_NOW | RTLD_LOCAL);
     }
+    if (!mAndroidLibrary) {
+        mAndroidLibrary = dlopen("libandroid.so", RTLD_NOW | RTLD_LOCAL);
+    }
     if (!mEglLibrary) {
         const char *error = dlerror();
         mSelf.getLogger().error("Could not open libEGL.so: {}",
@@ -1710,6 +1719,39 @@ bool BedrockSodiumMod::installHooks() {
         mSwapIntervalHook = pl::memory::HookHandle(
             swapInterval, reinterpret_cast<void *>(&detail::swapIntervalDetour),
             &detail::gOriginalSwapInterval);
+    }
+
+    void *createWindowSurface = dlsym(mEglLibrary, "eglCreateWindowSurface");
+    if (createWindowSurface) {
+        mCreateWindowSurfaceHook = pl::memory::HookHandle(
+            createWindowSurface, reinterpret_cast<void *>(&detail::createWindowSurfaceDetour),
+            &detail::gOriginalCreateWindowSurface);
+    }
+    void *destroySurface = dlsym(mEglLibrary, "eglDestroySurface");
+    if (destroySurface) {
+        mDestroySurfaceHook = pl::memory::HookHandle(
+            destroySurface, reinterpret_cast<void *>(&detail::destroySurfaceDetour),
+            &detail::gOriginalDestroySurface);
+    }
+    void *setBuffersGeometry = detail::findSymbol(
+        mAndroidLibrary, nullptr, "ANativeWindow_setBuffersGeometry");
+    if (setBuffersGeometry) {
+        mSetBuffersGeometryHook = pl::memory::HookHandle(
+            setBuffersGeometry, reinterpret_cast<void *>(&detail::setBuffersGeometryDetour),
+            &detail::gOriginalSetBuffersGeometry);
+    }
+    const bool renderScaleHooksReady =
+        mCreateWindowSurfaceHook.installed() &&
+        mDestroySurfaceHook.installed() &&
+        mSetBuffersGeometryHook.installed();
+    detail::gRenderScaleReady.store(renderScaleHooksReady, std::memory_order_release);
+    if (!renderScaleHooksReady) {
+        detail::gAdaptiveResolution.store(false, std::memory_order_relaxed);
+        detail::gRenderScalePercent.store(100, std::memory_order_relaxed);
+        mSelf.getLogger().warn(
+            "Adaptive resolution unavailable: EGL surface and native-window hooks did not all install");
+    } else {
+        detail::applyRenderScaleToTrackedWindows();
     }
 
     void *makeCurrent = dlsym(mEglLibrary, "eglMakeCurrent");
@@ -1835,6 +1877,13 @@ bool BedrockSodiumMod::installHooks() {
 }
 
 void BedrockSodiumMod::removeHooks() {
+    detail::releaseAllTrackedWindows();
+    detail::gRenderScaleReady.store(false, std::memory_order_release);
+    detail::gAdaptiveResolution.store(false, std::memory_order_relaxed);
+    detail::gRenderScalePercent.store(100, std::memory_order_relaxed);
+    mCreateWindowSurfaceHook.reset();
+    mDestroySurfaceHook.reset();
+    mSetBuffersGeometryHook.reset();
     mSwapBuffersHook.reset();
     mSwapIntervalHook.reset();
     mMakeCurrentHook.reset();
@@ -1872,6 +1921,9 @@ void BedrockSodiumMod::removeHooks() {
     detail::gOriginalDeleteFramebuffers = nullptr;
     detail::gOriginalEnable = nullptr;
     detail::gOriginalDisable = nullptr;
+    detail::gOriginalCreateWindowSurface = nullptr;
+    detail::gOriginalDestroySurface = nullptr;
+    detail::gOriginalSetBuffersGeometry = nullptr;
     detail::gPipelineStateCache.store(false, std::memory_order_relaxed);
     detail::gPipelineStateCacheReady.store(false, std::memory_order_release);
     detail::gProgramBindCacheReady.store(false, std::memory_order_release);
@@ -1896,12 +1948,19 @@ void BedrockSodiumMod::closeGraphicsLibraries() {
         dlclose(mEglLibrary);
         mEglLibrary = nullptr;
     }
+    if (mAndroidLibrary) {
+        dlclose(mAndroidLibrary);
+        mAndroidLibrary = nullptr;
+    }
 }
 
 void BedrockSodiumMod::onPresent() {
     if (!mModuleRegistered.load(std::memory_order_acquire) ||
-        !detail::gModuleEnabled.load(std::memory_order_relaxed) ||
-        !detail::gShowFps.load(std::memory_order_relaxed)) return;
+        !detail::gModuleEnabled.load(std::memory_order_relaxed)) return;
+    const bool showOverlay = detail::gShowFps.load(std::memory_order_relaxed);
+    const bool adaptiveResolution =
+        detail::gAdaptiveResolution.load(std::memory_order_relaxed);
+    if (!showOverlay && !adaptiveResolution) return;
     using Clock = std::chrono::steady_clock;
     const auto now = Clock::now();
     static thread_local auto sampleStart = now;
@@ -1919,10 +1978,12 @@ void BedrockSodiumMod::onPresent() {
         detail::gFrameMilliseconds.store(
             frameCount > 0 ? static_cast<float>(elapsedMs / frameCount) : 0.0f,
             std::memory_order_relaxed);
+        detail::updateAdaptiveResolution(fps);
         sampleStart = now;
         frameCount = 0;
     }
 
+    if (!showOverlay) return;
     const int refreshMs = std::clamp(
         detail::gHudRefreshMs.load(std::memory_order_relaxed), 250, 2000);
     if (lastOverlay.time_since_epoch().count() != 0 &&
