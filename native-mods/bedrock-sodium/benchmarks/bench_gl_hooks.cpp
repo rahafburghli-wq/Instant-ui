@@ -88,6 +88,8 @@ void fakeBindFramebuffer(GLenum target, GLuint framebuffer) {
     if (target != GL_DRAW_FRAMEBUFFER) gGl.readFramebuffer = framebuffer;
 }
 void fakeDeleteObjects(GLsizei, const GLuint *) { ++gGl.driverCalls; }
+void fakeEnable(GLenum) { ++gGl.driverCalls; }
+void fakeDisable(GLenum) { ++gGl.driverCalls; }
 
 } // namespace
 
@@ -131,15 +133,17 @@ static void installFakeDriver(bool cachesEnabled) {
     sodium::gOriginalDeleteVertexArrays = asVoid(&fakeDeleteObjects);
     sodium::gOriginalBindFramebuffer = asVoid(&fakeBindFramebuffer);
     sodium::gOriginalDeleteFramebuffers = asVoid(&fakeDeleteObjects);
+    sodium::gOriginalEnable = asVoid(&fakeEnable);
+    sodium::gOriginalDisable = asVoid(&fakeDisable);
 
     for (auto *ready : {&sodium::gProgramBindCacheReady, &sodium::gTextureBindCacheReady,
                         &sodium::gBufferBindCacheReady, &sodium::gVertexArrayBindCacheReady,
-                        &sodium::gFramebufferBindCacheReady}) {
+                        &sodium::gFramebufferBindCacheReady, &sodium::gPipelineStateCacheReady}) {
         ready->store(true, std::memory_order_release);
     }
     for (auto *enabled : {&sodium::gProgramBindCache, &sodium::gTextureBindCache,
                           &sodium::gBufferBindCache, &sodium::gVertexArrayBindCache,
-                          &sodium::gFramebufferBindCache}) {
+                          &sodium::gFramebufferBindCache, &sodium::gPipelineStateCache}) {
         enabled->store(cachesEnabled, std::memory_order_relaxed);
     }
     sodium::gModuleEnabled.store(true, std::memory_order_relaxed);
@@ -339,6 +343,24 @@ static void BM_BindFramebuffer(benchmark::State &state, Pattern pattern) {
 }
 BENCHMARK_CAPTURE(BM_BindFramebuffer, redundant, Pattern::Redundant);
 BENCHMARK_CAPTURE(BM_BindFramebuffer, changing, Pattern::Changing);
+
+static void BM_EnableDisable(benchmark::State &state, Pattern pattern) {
+    installFakeDriver(true);
+    for (auto _ : state) {
+        for (int i = 0; i < kCallsPerIteration; ++i) {
+            if (pattern == Pattern::Redundant) {
+                sodium::disableDetour(GL_SCISSOR_TEST);
+            } else if ((i & 1) == 0) {
+                sodium::enableDetour(GL_DEPTH_TEST);
+            } else {
+                sodium::disableDetour(GL_DEPTH_TEST);
+            }
+        }
+        benchmark::DoNotOptimize(gGl.driverCalls);
+    }
+}
+BENCHMARK_CAPTURE(BM_EnableDisable, redundant, Pattern::Redundant);
+BENCHMARK_CAPTURE(BM_EnableDisable, changing, Pattern::Changing);
 
 // Cost of a detour when its cache is disabled: the price every user pays for
 // the hook itself.
