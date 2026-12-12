@@ -71,6 +71,10 @@ std::mutex gDeviceProfileMutex;
 optimizer::DeviceProfile gDeviceProfile;
 std::atomic<std::uint64_t> gContextEpoch{1};
 std::atomic<std::uint64_t> gProgramCacheEpoch{1};
+std::atomic<std::uint64_t> gTextureObjectEpoch{1};
+std::atomic<std::uint64_t> gBufferObjectEpoch{1};
+std::atomic<std::uint64_t> gVertexArrayObjectEpoch{1};
+std::atomic<std::uint64_t> gFramebufferObjectEpoch{1};
 std::atomic<std::uint64_t> gSkippedProgramBinds{0};
 std::atomic<std::uint64_t> gSkippedTextureCalls{0};
 std::atomic<std::uint64_t> gSkippedBufferCalls{0};
@@ -151,6 +155,7 @@ constexpr std::size_t kTextureTargetCacheCount = 4;
 struct TextureCache {
     EGLContext context{EGL_NO_CONTEXT};
     std::uint64_t epoch{};
+    std::uint64_t objectEpoch{};
     std::array<std::array<GLuint, kTextureTargetCacheCount>, kTextureUnitCacheSize> bindings{};
     std::array<std::array<bool, kTextureTargetCacheCount>, kTextureUnitCacheSize> valid{};
     unsigned int activeUnit{};
@@ -164,6 +169,7 @@ struct SimpleBindingCache {
     EGLContext context{EGL_NO_CONTEXT};
     GLuint value{};
     std::uint64_t epoch{};
+    std::uint64_t objectEpoch{};
     bool valid{};
 };
 struct FramebufferCache {
@@ -171,6 +177,7 @@ struct FramebufferCache {
     GLuint draw{};
     GLuint read{};
     std::uint64_t epoch{};
+    std::uint64_t objectEpoch{};
     bool valid{};
 };
 thread_local SimpleBindingCache tArrayBufferCache;
@@ -319,12 +326,24 @@ void resetTextureCacheForCurrentContext() {
         tTextureCache.activeUnitValid = false;
         return;
     }
-    const std::uint64_t epoch = gContextEpoch.load(std::memory_order_acquire);
+    const std::uint64_t contextEpoch = gContextEpoch.load(std::memory_order_acquire);
+    const std::uint64_t objectEpoch = gTextureObjectEpoch.load(std::memory_order_acquire);
+
     if (tTextureCache.contextValid && tTextureCache.context == context &&
-        tTextureCache.epoch == epoch) return;
+        tTextureCache.epoch == contextEpoch) {
+        if (tTextureCache.objectEpoch == objectEpoch) return;
+
+        // A texture was deleted in a shared context. Invalidate only texture
+        // bindings while preserving the already-known active unit and unit limit.
+        for (auto &unit : tTextureCache.valid) unit.fill(false);
+        tTextureCache.objectEpoch = objectEpoch;
+        return;
+    }
+
     for (auto &unit : tTextureCache.valid) unit.fill(false);
     tTextureCache.context = context;
-    tTextureCache.epoch = epoch;
+    tTextureCache.epoch = contextEpoch;
+    tTextureCache.objectEpoch = objectEpoch;
     tTextureCache.contextValid = true;
     tTextureCache.activeUnitValid = false;
     tTextureCache.maxUnits = 0;
@@ -394,11 +413,16 @@ void deleteTexturesDetour(GLsizei count, const GLuint *textures) {
     const auto original = functionFrom<GlDeleteTexturesFn>(gOriginalDeleteTextures);
     if (!original) return;
     original(count, textures);
+    if (count <= 0 || textures == nullptr) return;
 
     const EGLContext context = trackedCurrentContext();
-    if (context == EGL_NO_CONTEXT || !tTextureCache.contextValid ||
-        tTextureCache.context != context || count <= 0 || textures == nullptr) return;
+    if (context == EGL_NO_CONTEXT) return;
+    const std::uint64_t objectEpoch =
+        gTextureObjectEpoch.fetch_add(1, std::memory_order_acq_rel) + 1;
 
+    // Preserve unaffected bindings on this thread; the epoch safely invalidates
+    // texture entries on any other thread sharing this EGL context.
+    if (!tTextureCache.contextValid || tTextureCache.context != context) return;
     const auto unitCount = std::clamp(tTextureCache.maxUnits, 0,
         static_cast<int>(kTextureUnitCacheSize));
     for (int unit = 0; unit < unitCount; ++unit) {
@@ -410,21 +434,26 @@ void deleteTexturesDetour(GLsizei count, const GLuint *textures) {
             }
         }
     }
+    tTextureCache.objectEpoch = objectEpoch;
 }
 
-bool resetSimpleBindingCache(SimpleBindingCache &cache, GLenum bindingQuery) {
+bool resetSimpleBindingCache(SimpleBindingCache &cache, GLenum bindingQuery,
+                             const std::atomic<std::uint64_t> &objectEpochSource) {
     const EGLContext context = trackedCurrentContext();
     if (context == EGL_NO_CONTEXT) {
         cache.valid = false;
         return false;
     }
-    const std::uint64_t epoch = gContextEpoch.load(std::memory_order_acquire);
-    if (cache.valid && cache.context == context && cache.epoch == epoch) return true;
+    const std::uint64_t contextEpoch = gContextEpoch.load(std::memory_order_acquire);
+    const std::uint64_t objectEpoch = objectEpochSource.load(std::memory_order_acquire);
+    if (cache.valid && cache.context == context && cache.epoch == contextEpoch &&
+        cache.objectEpoch == objectEpoch) return true;
     GLint binding = 0;
     glGetIntegerv(bindingQuery, &binding);
     cache.context = context;
     cache.value = static_cast<GLuint>(binding);
-    cache.epoch = epoch;
+    cache.epoch = contextEpoch;
+    cache.objectEpoch = objectEpoch;
     cache.valid = true;
     return true;
 }
@@ -435,9 +464,11 @@ bool resetFramebufferCache() {
         tFramebufferCache.valid = false;
         return false;
     }
-    const std::uint64_t epoch = gContextEpoch.load(std::memory_order_acquire);
+    const std::uint64_t contextEpoch = gContextEpoch.load(std::memory_order_acquire);
+    const std::uint64_t objectEpoch = gFramebufferObjectEpoch.load(std::memory_order_acquire);
     if (tFramebufferCache.valid && tFramebufferCache.context == context &&
-        tFramebufferCache.epoch == epoch) return true;
+        tFramebufferCache.epoch == contextEpoch &&
+        tFramebufferCache.objectEpoch == objectEpoch) return true;
     GLint draw = 0;
     GLint read = 0;
     glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &draw);
@@ -445,7 +476,8 @@ bool resetFramebufferCache() {
     tFramebufferCache.context = context;
     tFramebufferCache.draw = static_cast<GLuint>(draw);
     tFramebufferCache.read = static_cast<GLuint>(read);
-    tFramebufferCache.epoch = epoch;
+    tFramebufferCache.epoch = contextEpoch;
+    tFramebufferCache.objectEpoch = objectEpoch;
     tFramebufferCache.valid = true;
     return true;
 }
@@ -471,7 +503,8 @@ void bindBufferDetour(GLenum target, GLuint buffer) {
         original(target, buffer);
         return;
     }
-    if (!resetSimpleBindingCache(tArrayBufferCache, GL_ARRAY_BUFFER_BINDING)) {
+    if (!resetSimpleBindingCache(tArrayBufferCache, GL_ARRAY_BUFFER_BINDING,
+                                 gBufferObjectEpoch)) {
         original(target, buffer);
         return;
     }
@@ -487,12 +520,16 @@ void deleteBuffersDetour(GLsizei count, const GLuint *buffers) {
     const auto original = functionFrom<GlDeleteBuffersFn>(gOriginalDeleteBuffers);
     if (!original) return;
     original(count, buffers);
+    if (count <= 0 || buffers == nullptr) return;
 
     const EGLContext context = trackedCurrentContext();
-    if (context != EGL_NO_CONTEXT && tArrayBufferCache.valid &&
-        tArrayBufferCache.context == context &&
-        containsDeletedObject(count, buffers, tArrayBufferCache.value)) {
-        tArrayBufferCache.value = 0;
+    if (context == EGL_NO_CONTEXT) return;
+    const std::uint64_t objectEpoch =
+        gBufferObjectEpoch.fetch_add(1, std::memory_order_acq_rel) + 1;
+    if (tArrayBufferCache.valid && tArrayBufferCache.context == context) {
+        if (containsDeletedObject(count, buffers, tArrayBufferCache.value))
+            tArrayBufferCache.value = 0;
+        tArrayBufferCache.objectEpoch = objectEpoch;
     }
 }
 
@@ -506,7 +543,8 @@ void bindVertexArrayDetour(GLuint array) {
         original(array);
         return;
     }
-    if (!resetSimpleBindingCache(tVertexArrayCache, GL_VERTEX_ARRAY_BINDING)) {
+    if (!resetSimpleBindingCache(tVertexArrayCache, GL_VERTEX_ARRAY_BINDING,
+                                 gVertexArrayObjectEpoch)) {
         original(array);
         return;
     }
@@ -522,12 +560,16 @@ void deleteVertexArraysDetour(GLsizei count, const GLuint *arrays) {
     const auto original = functionFrom<GlDeleteVertexArraysFn>(gOriginalDeleteVertexArrays);
     if (!original) return;
     original(count, arrays);
+    if (count <= 0 || arrays == nullptr) return;
 
     const EGLContext context = trackedCurrentContext();
-    if (context != EGL_NO_CONTEXT && tVertexArrayCache.valid &&
-        tVertexArrayCache.context == context &&
-        containsDeletedObject(count, arrays, tVertexArrayCache.value)) {
-        tVertexArrayCache.value = 0;
+    if (context == EGL_NO_CONTEXT) return;
+    const std::uint64_t objectEpoch =
+        gVertexArrayObjectEpoch.fetch_add(1, std::memory_order_acq_rel) + 1;
+    if (tVertexArrayCache.valid && tVertexArrayCache.context == context) {
+        if (containsDeletedObject(count, arrays, tVertexArrayCache.value))
+            tVertexArrayCache.value = 0;
+        tVertexArrayCache.objectEpoch = objectEpoch;
     }
 }
 
@@ -578,15 +620,19 @@ void deleteFramebuffersDetour(GLsizei count, const GLuint *framebuffers) {
     const auto original = functionFrom<GlDeleteFramebuffersFn>(gOriginalDeleteFramebuffers);
     if (!original) return;
     original(count, framebuffers);
+    if (count <= 0 || framebuffers == nullptr) return;
 
     const EGLContext context = trackedCurrentContext();
-    if (context == EGL_NO_CONTEXT || !tFramebufferCache.valid ||
-        tFramebufferCache.context != context) return;
-
-    if (containsDeletedObject(count, framebuffers, tFramebufferCache.draw))
-        tFramebufferCache.draw = 0;
-    if (containsDeletedObject(count, framebuffers, tFramebufferCache.read))
-        tFramebufferCache.read = 0;
+    if (context == EGL_NO_CONTEXT) return;
+    const std::uint64_t objectEpoch =
+        gFramebufferObjectEpoch.fetch_add(1, std::memory_order_acq_rel) + 1;
+    if (tFramebufferCache.valid && tFramebufferCache.context == context) {
+        if (containsDeletedObject(count, framebuffers, tFramebufferCache.draw))
+            tFramebufferCache.draw = 0;
+        if (containsDeletedObject(count, framebuffers, tFramebufferCache.read))
+            tFramebufferCache.read = 0;
+        tFramebufferCache.objectEpoch = objectEpoch;
+    }
 }
 
 void useProgramDetour(GLuint program) {
