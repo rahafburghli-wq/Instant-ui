@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <cctype>
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
@@ -296,9 +297,14 @@ int32_t scaledDimension(int32_t value, int percent) noexcept {
     return std::max<int32_t>(1, scaled);
 }
 
-bool externalResolutionControllerPresent() noexcept {
+bool renderCompanionPresent() noexcept {
     return gCatalystDetected.load(std::memory_order_relaxed) ||
            gAmpereDetected.load(std::memory_order_relaxed);
+}
+
+bool glStateCachingAllowed() noexcept {
+    return !gArkeDetected.load(std::memory_order_relaxed) &&
+           !renderCompanionPresent();
 }
 
 int applyNativeWindowGeometry(ANativeWindow *window, int32_t width,
@@ -339,7 +345,7 @@ bool trackNativeWindowForSurface(ANativeWindow *window) noexcept {
         }
     }
 
-    const int scale = externalResolutionControllerPresent()
+    const int scale = renderCompanionPresent()
         ? 100 : gRenderScalePercent.load(std::memory_order_relaxed);
     if (scale < 100 &&
         applyNativeWindowGeometry(window, state.width, state.height,
@@ -390,7 +396,7 @@ void applyRenderScaleToTrackedWindows() noexcept {
         }
     }
 
-    const int scale = externalResolutionControllerPresent()
+    const int scale = renderCompanionPresent()
         ? 100 : gRenderScalePercent.load(std::memory_order_relaxed);
     for (const auto &[window, state] : windows) {
         applyNativeWindowGeometry(window, state.width, state.height, state.format, scale);
@@ -400,7 +406,7 @@ void applyRenderScaleToTrackedWindows() noexcept {
 
 void setRenderScalePercent(int percent) noexcept {
     percent = std::clamp(percent, 50, 100);
-    if (externalResolutionControllerPresent()) percent = 100;
+    if (renderCompanionPresent()) percent = 100;
     gRenderScalePercent.store(percent, std::memory_order_relaxed);
     applyRenderScaleToTrackedWindows();
 }
@@ -459,7 +465,7 @@ void updateAdaptiveResolution(float fps) noexcept {
     static int highFrameWindows = 0;
     if (!gAdaptiveResolution.load(std::memory_order_relaxed) ||
         !gRenderScaleReady.load(std::memory_order_acquire) ||
-        externalResolutionControllerPresent() || fps <= 0.0f) {
+        renderCompanionPresent() || fps <= 0.0f) {
         lowFrameWindows = 0;
         highFrameWindows = 0;
         return;
@@ -505,24 +511,73 @@ void detectRenderCompanions(const std::filesystem::path &modsDirectory,
                             const std::filesystem::path &ownDirectory) {
     bool catalyst = false;
     bool ampere = false;
-    std::error_code ec;
-    for (std::filesystem::directory_iterator it(modsDirectory, ec), end;
-         !ec && it != end; it.increment(ec)) {
-        if (!it->is_directory(ec) || it->path() == ownDirectory) continue;
+
+    const auto inspectNameOrManifest = [&](std::string_view rawText) {
+        std::string text(rawText);
+        std::transform(text.begin(), text.end(), text.begin(),
+                       [](unsigned char character) {
+                           return static_cast<char>(std::tolower(character));
+                       });
+        catalyst = catalyst || text.find("catalyst") != std::string::npos;
+        ampere = ampere ||
+            text.find("amperelite") != std::string::npos ||
+            (text.find("ampere") != std::string::npos &&
+             text.find("lite") != std::string::npos);
+    };
+
+    // Check each sibling mod's folder name, manifest, and nested library names.
+    std::error_code directoryError;
+    for (std::filesystem::directory_iterator it(modsDirectory, directoryError), end;
+         !directoryError && it != end; it.increment(directoryError)) {
+        std::error_code entryError;
+        if (!it->is_directory(entryError) || it->path() == ownDirectory) continue;
+        inspectNameOrManifest(it->path().filename().string());
+
         std::ifstream manifest(it->path() / "manifest.json");
-        if (!manifest) continue;
-        const std::string contents((std::istreambuf_iterator<char>(manifest)),
-                                   std::istreambuf_iterator<char>());
-        catalyst = catalyst || contents.find("Catalyst") != std::string::npos ||
-                   contents.find("libCatalyst.so") != std::string::npos;
-        ampere = ampere || contents.find("Ampere Lite") != std::string::npos ||
-                 contents.find("libamperelite.so") != std::string::npos;
+        if (manifest) {
+            const std::string contents((std::istreambuf_iterator<char>(manifest)),
+                                       std::istreambuf_iterator<char>());
+            inspectNameOrManifest(contents);
+        }
+
+        std::error_code nestedError;
+        for (std::filesystem::recursive_directory_iterator nested(
+                 it->path(), std::filesystem::directory_options::skip_permission_denied,
+                 nestedError), nestedEnd;
+             !nestedError && nested != nestedEnd; nested.increment(nestedError)) {
+            std::error_code fileError;
+            if (nested->is_regular_file(fileError)) {
+                inspectNameOrManifest(nested->path().filename().string());
+            }
+        }
     }
+
+    // Recognize already-loaded companion libraries even when package metadata
+    // uses a generic folder or manifest name.
+    std::ifstream processMaps("/proc/self/maps");
+    std::string mapLine;
+    while (std::getline(processMaps, mapLine)) {
+        inspectNameOrManifest(mapLine);
+    }
+
     gCatalystDetected.store(catalyst, std::memory_order_relaxed);
     gAmpereDetected.store(ampere, std::memory_order_relaxed);
     if (catalyst || ampere) {
+        // Never compete with either companion for surface size, VSync policy,
+        // or GL state-cache hooks.
         gAdaptiveResolution.store(false, std::memory_order_relaxed);
         gRenderScalePercent.store(100, std::memory_order_relaxed);
+        gRenderScaleReady.store(false, std::memory_order_release);
+        gDisableVsync.store(false, std::memory_order_relaxed);
+        gProgramBindCache.store(false, std::memory_order_relaxed);
+        gTextureBindCache.store(false, std::memory_order_relaxed);
+        gBufferBindCache.store(false, std::memory_order_relaxed);
+        gVertexArrayBindCache.store(false, std::memory_order_relaxed);
+        gFramebufferBindCache.store(false, std::memory_order_relaxed);
+        gPipelineStateCache.store(false, std::memory_order_relaxed);
+        refreshActiveGlCacheMask();
+        refreshTrackGlStats();
+        invalidateGlStateCaches();
     }
 }
 
@@ -585,7 +640,7 @@ int32_t setBuffersGeometryDetour(ANativeWindow *window, int32_t width,
     const int32_t baseWidth = width > 0 ? width : state.width;
     const int32_t baseHeight = height > 0 ? height : state.height;
     const int32_t baseFormat = format != 0 ? format : state.format;
-    const int scale = externalResolutionControllerPresent()
+    const int scale = renderCompanionPresent()
         ? 100 : gRenderScalePercent.load(std::memory_order_relaxed);
     const int32_t result = applyNativeWindowGeometry(
         window, baseWidth, baseHeight, baseFormat, scale);
@@ -1250,7 +1305,7 @@ void onConfigChanged(std::string_view, std::string_view key,
         }
     } else if (key == "adaptive_resolution") {
         gAdaptiveResolution.store(enabled && gRenderScaleReady.load(std::memory_order_acquire) &&
-            !externalResolutionControllerPresent(), std::memory_order_relaxed);
+            !renderCompanionPresent(), std::memory_order_relaxed);
     } else if (key == "thermal_aware_resolution") {
         gThermalAwareResolution.store(enabled, std::memory_order_relaxed);
         if (!enabled) gThermalStatus.store(-1, std::memory_order_relaxed);
@@ -1504,7 +1559,7 @@ void refreshSettingsSchema() {
     renderScaleNode.key = "render_scale_percent";
     renderScaleNode.category = "graphics";
     renderScaleNode.title = "Render resolution scale";
-    renderScaleNode.description = externalResolutionControllerPresent()
+    renderScaleNode.description = renderCompanionPresent()
         ? "Catalyst or Ampere Lite was detected. Sodium+ leaves render scaling to the companion to avoid applying two resolution scalers."
         : "Changes the Android game-surface buffer size. Lower values can reduce GPU pixel work, but may soften the whole screen, including menus. Default is 100%.";
     renderScaleNode.type = pl::modmenu::ConfigControlTypeV2::SliderInt;
@@ -1575,7 +1630,7 @@ void refreshSettingsSchema() {
 
     std::string renderScaleStatus = "Native-window hooks: ";
     renderScaleStatus += gRenderScaleReady.load(std::memory_order_relaxed) ? "ready" : "unavailable";
-    renderScaleStatus += externalResolutionControllerPresent()
+    renderScaleStatus += renderCompanionPresent()
         ? " | External resolution controller detected; Sodium+ scaling paused."
         : " | No competing resolution controller detected.";
     addInfoNode(schema, "render_scale_status", "graphics", "Resolution-scaling status",
@@ -1817,7 +1872,7 @@ bool BedrockSodiumMod::installHooks() {
             &detail::gOriginalSwapInterval);
     }
 
-    if (!detail::externalResolutionControllerPresent()) {
+    if (!detail::renderCompanionPresent()) {
         void *createWindowSurface = dlsym(mEglLibrary, "eglCreateWindowSurface");
         if (createWindowSurface) {
             mCreateWindowSurfaceHook = pl::memory::HookHandle(
@@ -1839,7 +1894,7 @@ bool BedrockSodiumMod::installHooks() {
         }
     }
     const bool renderScaleHooksReady =
-        !detail::externalResolutionControllerPresent() &&
+        !detail::renderCompanionPresent() &&
         mCreateWindowSurfaceHook.installed() &&
         mDestroySurfaceHook.installed() &&
         mSetBuffersGeometryHook.installed();
