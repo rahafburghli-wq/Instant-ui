@@ -49,3 +49,6 @@ hud_refresh_ms=500
 - `hud_refresh_ms` is clamped to 250–2000 ms.
 
 CI validates compilation and package layout. A live test in Minecraft with LeviLamina is still required to measure actual FPS behavior.
+
+
+Android-only change in Sodium+ 3.0.1: GL object-deletion invalidation is isolated by resource category, leaving unrelated Android caches hot. The Windows D3D12 code path is unchanged in this patch release.
