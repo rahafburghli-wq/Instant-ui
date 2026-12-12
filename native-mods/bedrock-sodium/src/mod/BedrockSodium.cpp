@@ -1280,7 +1280,8 @@ void applyAutomaticProfile() {
     refreshActiveGlCacheMask();
     refreshTrackGlStats();
     invalidateGlStateCaches();
-    refreshSettingsSchema();
+    // Schema refreshes during a live settings interaction reset toggle
+    // presentation on some launcher versions. Runtime state is authoritative.
 }
 
 void onConfigChanged(std::string_view, std::string_view key,
@@ -1386,7 +1387,6 @@ void onConfigChanged(std::string_view, std::string_view key,
         else {
             refreshActiveGlCacheMask();
             refreshTrackGlStats();
-            refreshSettingsSchema();
         }
         return;
     } else if (key == "scan_device") {
@@ -1422,7 +1422,10 @@ void onConfigChanged(std::string_view, std::string_view key,
     }
     refreshActiveGlCacheMask();
     refreshTrackGlStats();
-    refreshSettingsSchema();
+    // Do not rebuild the Mod Menu schema after ordinary toggle changes.
+    // Replacing the schema while the screen is open resets the UI controls
+    // to their defaults on some LeviLauncher versions, making enabled
+    // modules appear to turn themselves off when navigating between screens.
 }
 
 void addInfoNode(pl::modmenu::ConfigSchemaBuilder &schema,
