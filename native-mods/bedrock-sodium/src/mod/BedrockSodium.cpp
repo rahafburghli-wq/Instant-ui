@@ -3,6 +3,7 @@
 
 #include <EGL/egl.h>
 #include <GLES3/gl3.h>
+#include <android/native_window.h>
 
 #include <algorithm>
 #include <array>
@@ -16,6 +17,8 @@
 #include <mutex>
 #include <string>
 #include <string_view>
+#include <unordered_map>
+#include <vector>
 
 #include <pl/ModMenu.hpp>
 #include <pl/memory/Hook.hpp>
