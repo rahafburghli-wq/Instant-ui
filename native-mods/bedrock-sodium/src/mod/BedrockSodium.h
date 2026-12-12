@@ -32,6 +32,7 @@ private:
     void *mEglLibrary{};
     void *mGlesLibrary{};
     void *mGlesFallbackLibrary{};
+    void *mAndroidLibrary{};
 
     pl::memory::HookHandle mSwapBuffersHook;
     pl::memory::HookHandle mSwapIntervalHook;
