@@ -96,3 +96,10 @@ This build contains **no entity frustum culling**, **no chunk-material cache**, 
 - Turning a cache or the module off invalidates cached state at the transition. Disabled hooks then pass through without repeatedly invalidating the same TLS cache on every call.
 
 These changes reduce Sodium+'s own per-call overhead. They do not guarantee a specific FPS increase, and they cannot reclaim GPU or memory resources used by other apps such as YouTube. Test on the same device, world, render settings and background-app state when comparing builds.
+
+
+## Scoped resource-deletion invalidation (3.0.1)
+
+Deleting a texture, buffer, vertex array, or framebuffer no longer flushes every GL state cache. Sodium+ maintains a separate object epoch for each cache category so other caches remain hot. The current thread also preserves unaffected cached bindings; texture deletion keeps the known active texture unit and unit limit, avoiding repeat driver queries. Epoch changes still invalidate that resource category across threads that share EGL contexts, so deleted names cannot be reused from stale cache state. Program link/delete invalidation is isolated to the program cache. Context changes and settings transitions still invalidate all applicable caches.
+
+This is intended to reduce avoidable state re-queries during high-frequency resource cleanup. It has not yet been measured in a CodSpeed run or verified with an in-game frame-time capture; no numerical lag-spike reduction is claimed.
