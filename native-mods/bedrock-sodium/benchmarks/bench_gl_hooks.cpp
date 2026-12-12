@@ -349,7 +349,7 @@ static void BM_EnableDisable(benchmark::State &state, Pattern pattern) {
     for (auto _ : state) {
         for (int i = 0; i < kCallsPerIteration; ++i) {
             if (pattern == Pattern::Redundant) {
-                sodium::disableDetour(GL_SCISSOR_TEST);
+                sodium::disableDetour(GL_DEPTH_TEST);
             } else if ((i & 1) == 0) {
                 sodium::enableDetour(GL_DEPTH_TEST);
             } else {
