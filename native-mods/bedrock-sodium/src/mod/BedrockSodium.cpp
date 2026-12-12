@@ -307,6 +307,9 @@ bool glStateCachingAllowed() noexcept {
            !renderCompanionPresent();
 }
 
+// The companion scan runs before the cache invalidation implementation below.
+void invalidateGlStateCaches();
+
 int applyNativeWindowGeometry(ANativeWindow *window, int32_t width,
                               int32_t height, int32_t format, int percent) noexcept {
     const auto original =
