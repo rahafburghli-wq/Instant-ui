@@ -1,4 +1,4 @@
-# Sodium+ 3.0.0 — Windows LeviLamina client
+# Sodium+ 3.0.1 — Windows LeviLamina client
 
 Windows x64 client mod for LeviLamina 26.60.x, targeting Minecraft client 1.26.60.5. This is separate from the Android LeviLauncher Preloader package.
 
