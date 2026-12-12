@@ -96,3 +96,20 @@ This build contains **no entity frustum culling**, **no chunk-material cache**, 
 - Turning a cache or the module off invalidates cached state at the transition. Disabled hooks then pass through without repeatedly invalidating the same TLS cache on every call.
 
 These changes reduce Sodium+'s own per-call overhead. They do not guarantee a specific FPS increase, and they cannot reclaim GPU or memory resources used by other apps such as YouTube. Test on the same device, world, render settings and background-app state when comparing builds.
+
+## Benchmarks
+
+`benchmarks/` measures the CPU cost of the EGL/GLES hook detours with Google Benchmark, and CodSpeed runs them on every pull request (`.github/workflows/codspeed.yml`). They build on Linux x86_64: `src/mod/BedrockSodium.cpp` is compiled unchanged against small stand-ins for the EGL/GLES and LeviLauncher preloader headers (`benchmarks/host_stubs/`), and the GL driver is replaced by a fake one that only records state.
+
+    cmake -S native-mods/bedrock-sodium/benchmarks -B build/bench -DCODSPEED_MODE=simulation
+    cmake --build build/bench --target bench_gl_hooks --parallel
+    ./build/bench/bench_gl_hooks
+
+What they measure:
+
+- `BM_FrameTrace[caches_on|caches_off]`: one synthetic frame (about 15,750 state calls: world passes plus a HUD pass) replayed through the detours, then `eglSwapBuffers`.
+- `BM_UseProgram`, `BM_ActiveTexture`, `BM_BindTexture`, `BM_BindArrayBuffer`, `BM_BindVertexArray`, `BM_BindFramebuffer`: 4,096 calls of one detour, with every call `redundant` (skipped by the cache) or `changing` (forwarded to the driver).
+- `BM_BindTexturePassthrough`: the cost of a detour when its cache is off.
+- `BM_ContextSwitchRebind`, `BM_DeleteTexturesRebind`: cache invalidation after `eglMakeCurrent` and `glDeleteTextures`, including the `glGetIntegerv` re-queries.
+
+The fake driver costs almost nothing, so these numbers are Sodium+'s own overhead only. They do not include the time a real driver saves when a call is skipped, and they are not an FPS measurement.
