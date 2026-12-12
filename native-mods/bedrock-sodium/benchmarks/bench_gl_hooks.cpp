@@ -396,4 +396,49 @@ static void BM_DeleteTexturesRebind(benchmark::State &state) {
 }
 BENCHMARK(BM_DeleteTexturesRebind);
 
+// Bulk resource retirement can happen after the player has moved through many
+// chunks. These cases make the extra hook work visible as deletion batches grow.
+static std::vector<GLuint> makeDeleteBatch(std::size_t count) {
+    std::vector<GLuint> objects(count);
+    for (std::size_t i = 0; i < count; ++i)
+        objects[i] = static_cast<GLuint>(10000 + i);
+    return objects;
+}
+
+static void BM_DeleteBuffersBulk(benchmark::State &state) {
+    installFakeDriver(true);
+    const auto objects = makeDeleteBatch(static_cast<std::size_t>(state.range(0)));
+    sodium::bindBufferDetour(GL_ARRAY_BUFFER, 7); // not present in the delete batch
+    for (auto _ : state) {
+        sodium::deleteBuffersDetour(static_cast<GLsizei>(objects.size()), objects.data());
+        benchmark::DoNotOptimize(gGl.driverCalls);
+    }
+    state.SetItemsProcessed(state.iterations() * state.range(0));
+}
+BENCHMARK(BM_DeleteBuffersBulk)->Arg(1)->Arg(64)->Arg(1024)->Arg(16384);
+
+static void BM_DeleteVertexArraysBulk(benchmark::State &state) {
+    installFakeDriver(true);
+    const auto objects = makeDeleteBatch(static_cast<std::size_t>(state.range(0)));
+    sodium::bindVertexArrayDetour(7); // not present in the delete batch
+    for (auto _ : state) {
+        sodium::deleteVertexArraysDetour(static_cast<GLsizei>(objects.size()), objects.data());
+        benchmark::DoNotOptimize(gGl.driverCalls);
+    }
+    state.SetItemsProcessed(state.iterations() * state.range(0));
+}
+BENCHMARK(BM_DeleteVertexArraysBulk)->Arg(1)->Arg(64)->Arg(1024)->Arg(16384);
+
+static void BM_DeleteFramebuffersBulk(benchmark::State &state) {
+    installFakeDriver(true);
+    const auto objects = makeDeleteBatch(static_cast<std::size_t>(state.range(0)));
+    sodium::bindFramebufferDetour(GL_FRAMEBUFFER, 7); // not present in the delete batch
+    for (auto _ : state) {
+        sodium::deleteFramebuffersDetour(static_cast<GLsizei>(objects.size()), objects.data());
+        benchmark::DoNotOptimize(gGl.driverCalls);
+    }
+    state.SetItemsProcessed(state.iterations() * state.range(0));
+}
+BENCHMARK(BM_DeleteFramebuffersBulk)->Arg(1)->Arg(64)->Arg(1024)->Arg(16384);
+
 BENCHMARK_MAIN();
