@@ -1,5 +1,5 @@
 add_rules("mode.debug", "mode.release")
-set_xmakever("3.0.1")
+set_xmakever("3.0.0")
 add_repositories("levimc-repo https://github.com/LiteLDev/xmake-repo.git")
 option("target_type")
     set_default("client")
