@@ -370,12 +370,15 @@ void invalidateTextureCache() {
     tTextureCache.activeUnitValid = false;
 }
 
-// GL object deletion automatically unbinds matching objects in the current
-// context. This lookup is used only for the small single-binding caches.
+// Keep object-list scans strictly bounded. Large deletion batches invalidate
+// only their cache category in O(1), while tiny batches preserve other bindings.
+constexpr GLsizei kMaxScannedDeleteBatch = 4;
 bool containsDeletedObject(GLsizei count, const GLuint *objects, GLuint object) noexcept {
-    if (object == 0 || count <= 0 || objects == nullptr) return false;
+    if (object == 0 || count <= 0 || count > kMaxScannedDeleteBatch || objects == nullptr)
+        return false;
     return std::find(objects, objects + count, object) != objects + count;
 }
+
 void activeTextureDetour(GLenum texture) {
     const auto original = functionFrom<GlActiveTextureFn>(gOriginalActiveTexture);
     if (!original) return;
@@ -509,14 +512,20 @@ void deleteBuffersDetour(GLsizei count, const GLuint *buffers) {
     original(count, buffers);
     if (count <= 0 || buffers == nullptr) return;
 
+    // Chunk cleanup can delete thousands of buffers at once. Scan only tiny
+    // batches; larger batches invalidate this category without a linear walk.
     const EGLContext context = trackedCurrentContext();
-    if (context == EGL_NO_CONTEXT) return;
     const std::uint64_t epoch =
         gArrayBufferCacheEpoch.fetch_add(1, std::memory_order_acq_rel) + 1;
-    if (tArrayBufferCache.valid && tArrayBufferCache.context == context) {
-        if (containsDeletedObject(count, buffers, tArrayBufferCache.value))
-            tArrayBufferCache.value = 0;
+    if (context != EGL_NO_CONTEXT && tArrayBufferCache.context == context &&
+        tArrayBufferCache.valid) {
         tArrayBufferCache.epoch = epoch;
+        if (count <= kMaxScannedDeleteBatch) {
+            if (containsDeletedObject(count, buffers, tArrayBufferCache.value))
+                tArrayBufferCache.value = 0;
+        } else {
+            tArrayBufferCache.valid = false;
+        }
     }
 }
 
@@ -549,14 +558,20 @@ void deleteVertexArraysDetour(GLsizei count, const GLuint *arrays) {
     original(count, arrays);
     if (count <= 0 || arrays == nullptr) return;
 
+    // VAO retirement may be batched with chunk-resource cleanup. Keep any
+    // membership check bounded to a few names; large batches invalidate O(1).
     const EGLContext context = trackedCurrentContext();
-    if (context == EGL_NO_CONTEXT) return;
     const std::uint64_t epoch =
         gVertexArrayCacheEpoch.fetch_add(1, std::memory_order_acq_rel) + 1;
-    if (tVertexArrayCache.valid && tVertexArrayCache.context == context) {
-        if (containsDeletedObject(count, arrays, tVertexArrayCache.value))
-            tVertexArrayCache.value = 0;
+    if (context != EGL_NO_CONTEXT && tVertexArrayCache.context == context &&
+        tVertexArrayCache.valid) {
         tVertexArrayCache.epoch = epoch;
+        if (count <= kMaxScannedDeleteBatch) {
+            if (containsDeletedObject(count, arrays, tVertexArrayCache.value))
+                tVertexArrayCache.value = 0;
+        } else {
+            tVertexArrayCache.valid = false;
+        }
     }
 }
 
@@ -609,16 +624,22 @@ void deleteFramebuffersDetour(GLsizei count, const GLuint *framebuffers) {
     original(count, framebuffers);
     if (count <= 0 || framebuffers == nullptr) return;
 
+    // Preserve the cache for tiny batches that do not contain its bindings.
+    // A large batch invalidates the framebuffer cache without scanning names.
     const EGLContext context = trackedCurrentContext();
-    if (context == EGL_NO_CONTEXT) return;
     const std::uint64_t epoch =
         gFramebufferCacheEpoch.fetch_add(1, std::memory_order_acq_rel) + 1;
-    if (tFramebufferCache.valid && tFramebufferCache.context == context) {
-        if (containsDeletedObject(count, framebuffers, tFramebufferCache.draw))
-            tFramebufferCache.draw = 0;
-        if (containsDeletedObject(count, framebuffers, tFramebufferCache.read))
-            tFramebufferCache.read = 0;
+    if (context != EGL_NO_CONTEXT && tFramebufferCache.context == context &&
+        tFramebufferCache.valid) {
         tFramebufferCache.epoch = epoch;
+        if (count <= kMaxScannedDeleteBatch) {
+            if (containsDeletedObject(count, framebuffers, tFramebufferCache.draw))
+                tFramebufferCache.draw = 0;
+            if (containsDeletedObject(count, framebuffers, tFramebufferCache.read))
+                tFramebufferCache.read = 0;
+        } else {
+            tFramebufferCache.valid = false;
+        }
     }
 }
 

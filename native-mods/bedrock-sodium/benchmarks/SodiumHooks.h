@@ -54,7 +54,10 @@ void activeTextureDetour(GLenum texture);
 void bindTextureDetour(GLenum target, GLuint texture);
 void deleteTexturesDetour(GLsizei count, const GLuint *textures);
 void bindBufferDetour(GLenum target, GLuint buffer);
+void deleteBuffersDetour(GLsizei count, const GLuint *buffers);
 void bindVertexArrayDetour(GLuint array);
+void deleteVertexArraysDetour(GLsizei count, const GLuint *arrays);
 void bindFramebufferDetour(GLenum target, GLuint framebuffer);
+void deleteFramebuffersDetour(GLsizei count, const GLuint *framebuffers);
 
 } // namespace bedrock_sodium::detail
