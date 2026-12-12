@@ -51,6 +51,9 @@ private:
     pl::memory::HookHandle mDeleteFramebuffersHook;
     pl::memory::HookHandle mEnableHook;
     pl::memory::HookHandle mDisableHook;
+    pl::memory::HookHandle mCreateWindowSurfaceHook;
+    pl::memory::HookHandle mDestroySurfaceHook;
+    pl::memory::HookHandle mSetBuffersGeometryHook;
 
     std::atomic<bool> mModuleRegistered{false};
 };
