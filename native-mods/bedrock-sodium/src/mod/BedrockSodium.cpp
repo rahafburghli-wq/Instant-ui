@@ -1721,26 +1721,29 @@ bool BedrockSodiumMod::installHooks() {
             &detail::gOriginalSwapInterval);
     }
 
-    void *createWindowSurface = dlsym(mEglLibrary, "eglCreateWindowSurface");
-    if (createWindowSurface) {
-        mCreateWindowSurfaceHook = pl::memory::HookHandle(
-            createWindowSurface, reinterpret_cast<void *>(&detail::createWindowSurfaceDetour),
-            &detail::gOriginalCreateWindowSurface);
-    }
-    void *destroySurface = dlsym(mEglLibrary, "eglDestroySurface");
-    if (destroySurface) {
-        mDestroySurfaceHook = pl::memory::HookHandle(
-            destroySurface, reinterpret_cast<void *>(&detail::destroySurfaceDetour),
-            &detail::gOriginalDestroySurface);
-    }
-    void *setBuffersGeometry = detail::findSymbol(
-        mAndroidLibrary, nullptr, "ANativeWindow_setBuffersGeometry");
-    if (setBuffersGeometry) {
-        mSetBuffersGeometryHook = pl::memory::HookHandle(
-            setBuffersGeometry, reinterpret_cast<void *>(&detail::setBuffersGeometryDetour),
-            &detail::gOriginalSetBuffersGeometry);
+    if (!detail::externalResolutionControllerPresent()) {
+        void *createWindowSurface = dlsym(mEglLibrary, "eglCreateWindowSurface");
+        if (createWindowSurface) {
+            mCreateWindowSurfaceHook = pl::memory::HookHandle(
+                createWindowSurface, reinterpret_cast<void *>(&detail::createWindowSurfaceDetour),
+                &detail::gOriginalCreateWindowSurface);
+        }
+        void *destroySurface = dlsym(mEglLibrary, "eglDestroySurface");
+        if (destroySurface) {
+            mDestroySurfaceHook = pl::memory::HookHandle(
+                destroySurface, reinterpret_cast<void *>(&detail::destroySurfaceDetour),
+                &detail::gOriginalDestroySurface);
+        }
+        void *setBuffersGeometry = detail::findSymbol(
+            mAndroidLibrary, nullptr, "ANativeWindow_setBuffersGeometry");
+        if (setBuffersGeometry) {
+            mSetBuffersGeometryHook = pl::memory::HookHandle(
+                setBuffersGeometry, reinterpret_cast<void *>(&detail::setBuffersGeometryDetour),
+                &detail::gOriginalSetBuffersGeometry);
+        }
     }
     const bool renderScaleHooksReady =
+        !detail::externalResolutionControllerPresent() &&
         mCreateWindowSurfaceHook.installed() &&
         mDestroySurfaceHook.installed() &&
         mSetBuffersGeometryHook.installed();
