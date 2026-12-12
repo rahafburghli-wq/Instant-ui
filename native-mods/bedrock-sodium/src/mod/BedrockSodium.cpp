@@ -48,6 +48,9 @@ using GlDisableFn = void (*)(GLenum);
 using EglCreateWindowSurfaceFn = EGLSurface (*)(EGLDisplay, EGLConfig, EGLNativeWindowType, const EGLint *);
 using EglDestroySurfaceFn = EGLBoolean (*)(EGLDisplay, EGLSurface);
 using NativeWindowSetBuffersGeometryFn = int32_t (*)(ANativeWindow *, int32_t, int32_t, int32_t);
+using ThermalAcquireManagerFn = void *(*)();
+using ThermalReleaseManagerFn = void (*)(void *);
+using ThermalGetCurrentStatusFn = int (*)(void *);
 
 
 constexpr std::string_view ModuleId = "bedrock_sodium.main";
@@ -110,6 +113,14 @@ std::atomic<bool> gAdaptiveResolution{false};
 std::atomic<bool> gRenderScaleReady{false};
 std::atomic<bool> gCatalystDetected{false};
 std::atomic<bool> gAmpereDetected{false};
+std::atomic<bool> gThermalAwareResolution{true};
+std::atomic<bool> gThermalApiReady{false};
+std::atomic<int> gThermalStatus{-1};
+std::mutex gThermalMutex;
+void *gThermalAcquireManager{};
+void *gThermalReleaseManager{};
+void *gThermalGetCurrentStatus{};
+void *gThermalManager{};
 std::mutex gWindowScaleMutex;
 struct NativeWindowScaleState {
     int32_t width{};
