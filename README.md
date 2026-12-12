@@ -1,5 +1,7 @@
 # Instant UI + Sodium+
 
+[![CodSpeed](https://img.shields.io/endpoint?url=https://codspeed.io/badge.json)](https://app.codspeed.io/rahafburghli-wq/Instant-ui?utm_source=badge)
+
 Two separate components for Minecraft Bedrock 1.26.70 on LeviLauncher Android:
 
 - **Instant UI** — resource pack that sets supported UI screen/container transition times and loading-bar animation timing to zero.
@@ -30,5 +32,15 @@ Sodium+ 3.0.0 contains **no entity frustum culling**, **no chunk-material cache*
 ### Performance expectations
 
 The 3.0.0 changes reduce the CPU overhead inside Sodium+'s own hooks. They do not overclock the phone, bypass thermal limits, or create extra GPU capacity. Apps such as YouTube can compete with Minecraft for system memory, CPU scheduling and GPU/video resources, so an in-game comparison needs to use the same background-app state.
+
+### Benchmarks
+
+The Android GL hook detours (the state-call caches) have CPU benchmarks that run on Linux with a fake GL driver, so the overhead of each hook can be tracked on every pull request with [CodSpeed](https://app.codspeed.io/rahafburghli-wq/Instant-ui):
+
+    cmake -S native-mods/bedrock-sodium/benchmarks -B build/bench -DCODSPEED_MODE=simulation
+    cmake --build build/bench --target bench_gl_hooks --parallel
+    ./build/bench/bench_gl_hooks
+
+See `native-mods/bedrock-sodium/README.md` for what they measure.
 
 GitHub Actions compilation and package checks confirm that the modules build and package correctly. They do not substitute for FPS and frame-time testing on real Android and Windows devices.
