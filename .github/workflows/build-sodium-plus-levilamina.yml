@@ -192,7 +192,7 @@ jobs:
 
   publish:
     if: github.event_name == 'push'
-    name: Publish combined Sodium+ 3.0.0 release
+    name: Publish combined Sodium+ v3 release
     needs: [build-android, build-windows]
     runs-on: ubuntu-latest
     permissions:
@@ -224,7 +224,7 @@ jobs:
         with:
           tag_name: v3.0.0
           target_commitish: ${{ github.sha }}
-          name: Sodium+ 3.0.0 - Android + Windows LeviLamina
+          name: Sodium+ v3 - Android + Windows LeviLamina
           make_latest: true
           draft: false
           prerelease: false
@@ -234,7 +234,7 @@ jobs:
             dist/android/sodium-plus-3.0.0-arm64-v8a.levipack
             dist/windows/sodium-plus-3.0.0-windows-x64-levilamina.zip
           body: |
-            ## Sodium+ 3.0.0 - combined platform release
+            ## Sodium+ v3 - combined platform release
 
             - Android ARM64: LeviLauncher native preloader, Minecraft Bedrock 1.26.70; install sodium-plus-3.0.0-arm64-v8a.levipack.
             - Windows x64: LeviLamina 26.60.x, Minecraft client 1.26.60.5; install the contents of sodium-plus-3.0.0-windows-x64-levilamina.zip in the LeviLamina mods directory.

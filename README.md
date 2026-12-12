@@ -23,6 +23,7 @@ This changes UI animation timing only. It does not shorten world loading, networ
 - Android uses EGL/OpenGL ES cache fast paths and device-aware profiles.
 - Windows uses a per-command-list D3D12 state cache with an owner-thread fast path and a safe cross-thread fallback.
 - Optional FPS overlays and their atomic statistics counters are off by default.
+- GL resource deletion now invalidates only the matching resource cache category; texture deletion preserves already-known texture-unit metadata instead of forcing a full cache reset.
 
 ### Rendering scope
 
