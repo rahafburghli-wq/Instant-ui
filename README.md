@@ -31,7 +31,7 @@ Sodium+ v1 contains **no entity frustum culling**, **no chunk-material cache**, 
 
 ### Performance expectations
 
-The Android v1.0.1 hot-path fix removes a per-bind epoch check from the frequently called texture-binding hook and keeps fixed-size invalidation on the rarer texture-deletion path. They do not overclock the phone, bypass thermal limits, or guarantee a particular FPS uplift. Apps such as YouTube can compete with Minecraft for system memory, CPU scheduling and GPU/video resources, so an in-game comparison needs to use the same background-app state.
+The Android v1.0.1 hot-path fix removes a per-bind epoch check from the frequently called texture-binding hook and keeps fixed-size invalidation on the rarer texture-deletion path. This change does not overclock the phone, bypass thermal limits, or guarantee a particular FPS uplift. Apps such as YouTube can compete with Minecraft for system memory, CPU scheduling and GPU/video resources, so an in-game comparison needs to use the same background-app state.
 
 ### Benchmarks
 
