@@ -31,7 +31,7 @@ env:
 
 jobs:
   build-android:
-    name: Build Android ARM64 LeviPack (Bedrock 1.26.70)
+    name: Build Android ARM64 LeviPack (Bedrock 1.26.70 + 1.26.71)
     runs-on: ubuntu-latest
     steps:
       - name: Checkout Sodium+ source
@@ -76,7 +76,7 @@ jobs:
         run: |
           set -euo pipefail
           SO="build/bedrock-sodium-arm64/out/arm64-v8a/libbedrock_sodium.so"
-          PACK="build/bedrock-sodium-arm64/sodium-plus-3.1.3-arm64-v8a.levipack"
+          PACK="build/bedrock-sodium-arm64/sodium-plus-v1-arm64-v8a.levipack"
           test -s "$SO"
           test -s "$PACK"
           readelf -h "$SO" | tee /tmp/sodium-plus-android-elf.txt
@@ -96,15 +96,21 @@ jobs:
               manifest = json.loads(archive.read("bedrock_sodium/manifest.json"))
               assert manifest["type"] == "preload-native"
               assert manifest["name"] == "Sodium+"
-              assert manifest["version"] == "3.1.3", manifest["version"]
-              assert manifest["minecraft_versions"] == ["1.26.70*"]
+              assert manifest["version"] == "1.0.0", manifest["version"]
+              assert manifest["minecraft_versions"] == ["1.26.7*"]
+              prefix = manifest["minecraft_versions"][0][:-1]
+              assert "1.26.70".startswith(prefix)
+              assert "1.26.70.0".startswith(prefix)
+              assert "1.26.71".startswith(prefix)
+              assert "1.26.71.0".startswith(prefix)
+              assert not "1.26.66".startswith(prefix)
           PY
 
       - name: Upload Android LeviPack
         uses: actions/upload-artifact@v4
         with:
           name: sodium-plus-android-arm64-levipack
-          path: build/bedrock-sodium-arm64/sodium-plus-3.1.3-arm64-v8a.levipack
+          path: build/bedrock-sodium-arm64/sodium-plus-v1-arm64-v8a.levipack
           if-no-files-found: error
           retention-days: 7
 
@@ -117,7 +123,7 @@ jobs:
           from pathlib import Path
 
           source = Path("build/bedrock-sodium-arm64/package/bedrock_sodium")
-          output = Path("dist/catalog/sodium-plus-3.1.3-android-arm64.mcmod")
+          output = Path("dist/catalog/sodium-plus-v1-android-arm64.mcmod")
           output.parent.mkdir(parents=True, exist_ok=True)
           manifest = json.loads((source / "manifest.json").read_text(encoding="utf-8"))
           manifest["name"] = "bedrock_sodium"
@@ -140,7 +146,7 @@ jobs:
               assert packaged["name"] == "bedrock_sodium"
               assert packaged["display_name"] == "Sodium+"
               assert packaged["icon"] == "icon.png"
-              assert packaged["version"] == "3.1.3"
+              assert packaged["version"] == "1.0.0"
               assert archive.read("icon.png") == Path("native-mods/bedrock-sodium/icon.png").read_bytes()
           PY
 
@@ -148,7 +154,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: sodium-plus-android-arm64-mcmod
-          path: dist/catalog/sodium-plus-3.1.3-android-arm64.mcmod
+          path: dist/catalog/sodium-plus-v1-android-arm64.mcmod
           if-no-files-found: error
           retention-days: 7
 
@@ -205,7 +211,7 @@ jobs:
 
           $manifest = Get-Content $manifestPath -Raw | ConvertFrom-Json
           if ($manifest.type -ne "native") { throw "Expected LeviLamina native manifest." }
-          if ($manifest.version -ne "3.1.3") { throw "Expected Sodium+ 3.1.3 manifest version; got $($manifest.version)." }
+          if ($manifest.version -ne "1.0.0") { throw "Expected Sodium+ 1.0.0 manifest version; got $($manifest.version)." }
           if (!$manifest.entry) { throw "Manifest has no native entry." }
           $entryPath = Join-Path $packageDir $manifest.entry
           if (!(Test-Path $entryPath)) { throw "Native entry DLL missing: $entryPath" }
@@ -238,8 +244,8 @@ jobs:
           }
 
           New-Item -ItemType Directory -Force -Path "dist" | Out-Null
-          Compress-Archive -Path $packageDir -DestinationPath "dist/sodium-plus-3.1.3-windows-x64-levilamina.zip" -Force
-          $zipPath = (Resolve-Path "dist/sodium-plus-3.1.3-windows-x64-levilamina.zip").Path
+          Compress-Archive -Path $packageDir -DestinationPath "dist/sodium-plus-v1-windows-x64-levilamina.zip" -Force
+          $zipPath = (Resolve-Path "dist/sodium-plus-v1-windows-x64-levilamina.zip").Path
           Add-Type -AssemblyName System.IO.Compression.FileSystem
           $zip = [System.IO.Compression.ZipFile]::OpenRead($zipPath)
           try {
@@ -258,7 +264,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: sodium-plus-windows-x64-levilamina
-          path: dist/sodium-plus-3.1.3-windows-x64-levilamina.zip
+          path: dist/sodium-plus-v1-windows-x64-levilamina.zip
           if-no-files-found: error
           retention-days: 7
 
@@ -292,43 +298,34 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          test -s dist/android/sodium-plus-3.1.3-arm64-v8a.levipack
-          test -s dist/android-catalog/sodium-plus-3.1.3-android-arm64.mcmod
-          test -s dist/windows/sodium-plus-3.1.3-windows-x64-levilamina.zip
-          unzip -t dist/android/sodium-plus-3.1.3-arm64-v8a.levipack
-          unzip -t dist/android-catalog/sodium-plus-3.1.3-android-arm64.mcmod
-          unzip -t dist/windows/sodium-plus-3.1.3-windows-x64-levilamina.zip
+          test -s dist/android/sodium-plus-v1-arm64-v8a.levipack
+          test -s dist/android-catalog/sodium-plus-v1-android-arm64.mcmod
+          test -s dist/windows/sodium-plus-v1-windows-x64-levilamina.zip
+          unzip -t dist/android/sodium-plus-v1-arm64-v8a.levipack
+          unzip -t dist/android-catalog/sodium-plus-v1-android-arm64.mcmod
+          unzip -t dist/windows/sodium-plus-v1-windows-x64-levilamina.zip
 
       - name: Publish combined release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v3.1.3
+          tag_name: v1.0.0
           target_commitish: ${{ github.sha }}
-          name: Sodium+ v3.1.3 - Android + Windows LeviLamina
+          name: Sodium+ v1 - Android + Windows LeviLamina
           make_latest: true
           draft: false
           prerelease: false
           overwrite_files: true
           fail_on_unmatched_files: true
           files: |
-            dist/android/sodium-plus-3.1.3-arm64-v8a.levipack
-            dist/android-catalog/sodium-plus-3.1.3-android-arm64.mcmod
-            dist/windows/sodium-plus-3.1.3-windows-x64-levilamina.zip
+            dist/android/sodium-plus-v1-arm64-v8a.levipack
+            dist/android-catalog/sodium-plus-v1-android-arm64.mcmod
+            dist/windows/sodium-plus-v1-windows-x64-levilamina.zip
           body: |
-            ## Sodium+ v3.1.3 — Android + Windows
+            ## Sodium+ v1 — Android + Windows
 
-            - Android ARM64 LeviLauncher build for Bedrock 1.26.70: sodium-plus-3.1.3-arm64-v8a.levipack.
-            - Android LeviMC catalog asset: sodium-plus-3.1.3-android-arm64.mcmod. It includes the same exact icon.png as the LeviPack.
-            - Windows x64 LeviLamina build for Minecraft 1.26.60.5: sodium-plus-3.1.3-windows-x64-levilamina.zip. Its mod folder contains icon.png referenced by manifest.json.
+            - Android ARM64 LeviLauncher package supports Bedrock 1.26.70 and 1.26.71 using the 1.26.7* manifest prefix.
+            - Windows x64 LeviLamina package is rebuilt for the existing LeviLamina 26.60.x / Bedrock 1.26.60.5 target. Its renderer implementation is unchanged in this release.
+            - Android performance improvement: texture deletion now advances an epoch in O(1); each texture unit invalidates its cached bindings only when next used, avoiding a fixed 64-unit clear during resource cleanup.
+            - No entity culling, chunk-render hooks, or draw-call skipping were added. Bedrock's normal rendering paths remain intact.
 
-            Windows improvements:
-            - D3D12/DXGI entry-point hooks are armed synchronously during LeviLamina's load() callback, before the callback returns. This removes the scheduling race where Bedrock could create its renderer/device before the hook worker ran.
-            - The command-list fast path keeps one strong TLS entry reference and caches the current thread ID, avoiding per-state-call weak_ptr lock/refcount and thread-ID lookup overhead. Cross-thread command-list access still uses the per-list lock fallback.
-            - Diagnostic skip counters are off by default to avoid extra atomics on every intercepted D3D12 state call; the FPS/frame-time overlay remains available to verify Present interception.
-
-            Rendering exclusions:
-            - No entity frustum culling or entity-render skipping.
-            - No chunk-material cache, chunk-render cache, or chunk-renderer hooks.
-            - Bedrock's normal entity, block-entity and chunk rendering paths remain unchanged.
-
-            CI verifies Android ARM64 and Windows x64 builds, package manifests, binary architecture and exact icon presence. This does not substitute for live gameplay testing or guarantee a particular FPS uplift.
+            The release is branded v1. LeviMC uses the SemVer tag v1.0.0 and lip.toml version 1.0.0. CI validates build and package metadata; it cannot prove a particular FPS gain. Real-device Android testing on both Bedrock versions is still required.
