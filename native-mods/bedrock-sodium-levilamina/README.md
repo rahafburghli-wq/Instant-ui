@@ -10,7 +10,7 @@ Windows x64 client mod for LeviLamina 26.60.x, targeting Minecraft client 1.26.6
 - Click-through FPS/frame-time overlay, enabled by default so users can verify that DXGI Present interception is active.
 - Diagnostic D3D12 skipped-call counters are off by default; enabling them adds atomic increments to the intercepted state-call path.
 - Arke detection disables state caching as a compatibility precaution.
-- The exact Sodium+ icon is included as `icon.png` and referenced by the Windows mod manifest.
+- The exact Sodium+ icon is included as `icon.png` and referenced by the Windows mod manifest. The ZIP packages the same PNG used by the Android LeviPack and LeviMC catalog.
 
 ## 3.1.2 Windows fixes and optimizations
 
