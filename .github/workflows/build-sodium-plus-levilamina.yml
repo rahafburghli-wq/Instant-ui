@@ -270,7 +270,7 @@ jobs:
 
   publish:
     if: github.event_name == 'push'
-    name: Publish combined Sodium+ v3 release
+    name: Publish combined Sodium+ v1 release
     needs: [build-android, build-windows]
     runs-on: ubuntu-latest
     permissions:
