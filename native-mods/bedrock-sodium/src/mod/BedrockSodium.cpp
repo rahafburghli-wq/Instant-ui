@@ -266,8 +266,7 @@ EGLBoolean swapBuffersDetour(EGLDisplay display, EGLSurface surface) {
 
     // FPS sampling and overlay drawing are optional. Avoid the atomic module
     // pointer acquire and callback on every rendered frame while the HUD is off.
-    if (gModuleEnabled.load(std::memory_order_relaxed) &&
-        gShowFps.load(std::memory_order_relaxed)) {
+    if (moduleActive && gShowFps.load(std::memory_order_relaxed)) {
         if (auto *mod = gMod.load(std::memory_order_acquire)) {
             mod->onPresent();
         }
