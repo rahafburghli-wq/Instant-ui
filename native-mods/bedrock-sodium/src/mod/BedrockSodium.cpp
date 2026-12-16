@@ -179,9 +179,6 @@ struct TextureCache {
     std::uint64_t epoch{};
     std::array<std::array<GLuint, kTextureTargetCacheCount>, kTextureUnitCacheSize> bindings{};
     std::array<std::array<bool, kTextureTargetCacheCount>, kTextureUnitCacheSize> valid{};
-    // Each unit is invalidated lazily after texture deletion. This avoids
-    // touching all 64 cached units on every resource-retirement batch.
-    std::array<std::uint64_t, kTextureUnitCacheSize> unitEpoch{};
     unsigned int activeUnit{};
     int maxUnits{};
     bool contextValid{};
@@ -372,17 +369,15 @@ void resetTextureCacheForCurrentContext() {
 
     const bool objectOnlyInvalidation = sameContext &&
         ((tTextureCache.epoch >> 32) == (epoch >> 32));
+    // A texture-object epoch change invalidates all cached bindings once.
+    // Keep that work out of the per-bind hot path.
+    for (auto &unit : tTextureCache.valid) unit.fill(false);
     tTextureCache.context = context;
     tTextureCache.epoch = epoch;
     tTextureCache.contextValid = true;
 
-    // Texture deletion unbinds deleted names, but does not change the active
-    // unit or the device's unit limit. Invalidate each unit lazily on its next
-    // bind instead of clearing the full 64-unit table here.
+    // Texture deletion does not change the active unit or device unit limit.
     if (objectOnlyInvalidation) return;
-
-    for (auto &unit : tTextureCache.valid) unit.fill(false);
-    tTextureCache.unitEpoch.fill(epoch);
 
     tTextureCache.activeUnitValid = false;
     tTextureCache.maxUnits = 0;
@@ -442,10 +437,6 @@ void bindTextureDetour(GLenum target, GLuint texture) {
     if (!tTextureCache.contextValid || !tTextureCache.activeUnitValid ||
         tTextureCache.activeUnit >= kTextureUnitCacheSize) { original(target, texture); return; }
     const auto unit = static_cast<std::size_t>(tTextureCache.activeUnit);
-    if (tTextureCache.unitEpoch[unit] != tTextureCache.epoch) {
-        tTextureCache.valid[unit].fill(false);
-        tTextureCache.unitEpoch[unit] = tTextureCache.epoch;
-    }
     const auto targetSlot = static_cast<std::size_t>(targetIndex);
     if (tTextureCache.valid[unit][targetSlot] && tTextureCache.bindings[unit][targetSlot] == texture) {
         if (gTrackGlStats.load(std::memory_order_relaxed)) gSkippedTextureCalls.fetch_add(1, std::memory_order_relaxed); return;
@@ -465,10 +456,11 @@ void deleteTexturesDetour(GLsizei count, const GLuint *textures) {
     const std::uint64_t epoch =
         gTextureCacheEpoch.fetch_add(1, std::memory_order_acq_rel) + 1;
 
-    // Publish the new texture-object epoch in O(1). Each texture unit clears
-    // its own validity slots only when it is next used by bindTextureDetour.
-    // Other GL cache categories and active-unit metadata stay untouched.
+    // Invalidate this thread's texture bindings now; shared-context threads
+    // observe the epoch and invalidate once in resetTextureCacheForCurrentContext.
+    // This avoids adding an epoch comparison to every glBindTexture call.
     if (!tTextureCache.contextValid || tTextureCache.context != context) return;
+    for (auto &unit : tTextureCache.valid) unit.fill(false);
     tTextureCache.epoch = epoch;
 }
 
