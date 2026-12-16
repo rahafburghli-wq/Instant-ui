@@ -308,9 +308,9 @@ jobs:
       - name: Publish combined release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v4.0.0
+          tag_name: v4.0.1
           target_commitish: ${{ github.sha }}
-          name: Sodium+ v1 - Android + Windows LeviLamina
+          name: Sodium+ v1 - Android performance hotfix + Windows LeviLamina
           make_latest: true
           draft: false
           prerelease: false
@@ -325,7 +325,7 @@ jobs:
 
             - Android ARM64 LeviLauncher package supports Bedrock 1.26.70 and 1.26.71 using the 1.26.7* manifest prefix.
             - Windows x64 LeviLamina package is rebuilt for the existing LeviLamina 26.60.x / Bedrock 1.26.60.5 target. Its renderer implementation is unchanged in this release.
-            - Android performance improvement: texture deletion now advances an epoch in O(1); each texture unit invalidates its cached bindings only when next used, avoiding a fixed 64-unit clear during resource cleanup.
+            - Android performance hotfix: removed the per-bind texture-unit epoch comparison from the frequent glBindTexture path. Texture deletions still invalidate cached bindings once before reuse, preserving correctness.
             - No entity culling, chunk-render hooks, or draw-call skipping were added. Bedrock's normal rendering paths remain intact.
 
-            The release is branded v1. LeviMC uses the SemVer tag v4.0.0 and lip.toml version 4.0.0. CI validates build and package metadata; it cannot prove a particular FPS gain. Real-device Android testing on both Bedrock versions is still required.
+            The release is branded v1. LeviMC uses the SemVer tag v4.0.1 and lip.toml version 4.0.0. CI validates build and package metadata; it cannot prove a particular FPS gain. Real-device Android testing on both Bedrock versions is still required.
