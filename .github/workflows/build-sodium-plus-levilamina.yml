@@ -76,7 +76,7 @@ jobs:
         run: |
           set -euo pipefail
           SO="build/bedrock-sodium-arm64/out/arm64-v8a/libbedrock_sodium.so"
-          PACK="build/bedrock-sodium-arm64/sodium-plus-3.0.0-arm64-v8a.levipack"
+          PACK="build/bedrock-sodium-arm64/sodium-plus-3.1.2-arm64-v8a.levipack"
           test -s "$SO"
           test -s "$PACK"
           readelf -h "$SO" | tee /tmp/sodium-plus-android-elf.txt
@@ -96,7 +96,7 @@ jobs:
               manifest = json.loads(archive.read("bedrock_sodium/manifest.json"))
               assert manifest["type"] == "preload-native"
               assert manifest["name"] == "Sodium+"
-              assert manifest["version"] == "3.0.0", manifest["version"]
+              assert manifest["version"] == "3.1.2", manifest["version"]
               assert manifest["minecraft_versions"] == ["1.26.70*"]
           PY
 
@@ -104,7 +104,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: sodium-plus-android-arm64-levipack
-          path: build/bedrock-sodium-arm64/sodium-plus-3.0.0-arm64-v8a.levipack
+          path: build/bedrock-sodium-arm64/sodium-plus-3.1.2-arm64-v8a.levipack
           if-no-files-found: error
           retention-days: 7
 
@@ -161,10 +161,25 @@ jobs:
 
           $manifest = Get-Content $manifestPath -Raw | ConvertFrom-Json
           if ($manifest.type -ne "native") { throw "Expected LeviLamina native manifest." }
-          if ($manifest.version -ne "3.0.1") { throw "Expected Sodium+ 3.0.1 manifest version; got $($manifest.version)." }
+          if ($manifest.version -ne "3.1.2") { throw "Expected Sodium+ 3.1.2 manifest version; got $($manifest.version)." }
           if (!$manifest.entry) { throw "Manifest has no native entry." }
           $entryPath = Join-Path $packageDir $manifest.entry
           if (!(Test-Path $entryPath)) { throw "Native entry DLL missing: $entryPath" }
+
+          # Package the exact same icon used by the Android LeviPack and catalog.
+          $iconSource = "native-mods/bedrock-sodium/icon.png"
+          $iconPath = Join-Path $packageDir "icon.png"
+          if (!(Test-Path $iconSource)) { throw "Source Sodium+ icon is missing: $iconSource" }
+          Copy-Item -Path $iconSource -Destination $iconPath -Force
+          $manifest.icon = "icon.png"
+          $manifest | ConvertTo-Json -Depth 10 | Set-Content -Path $manifestPath -Encoding utf8
+          if ($manifest.icon -ne "icon.png" -or !(Test-Path $iconPath)) { throw "Windows icon metadata or file is missing." }
+          $iconBytes = [System.IO.File]::ReadAllBytes($iconPath)
+          $pngSignature = [byte[]](137, 80, 78, 71, 13, 10, 26, 10)
+          if ($iconBytes.Length -lt 24) { throw "Windows icon PNG is too small." }
+          for ($i = 0; $i -lt 8; $i++) {
+            if ($iconBytes[$i] -ne $pngSignature[$i]) { throw "Windows icon is not a PNG." }
+          }
 
           $stream = [System.IO.File]::OpenRead($entryPath)
           try {
@@ -179,14 +194,27 @@ jobs:
           }
 
           New-Item -ItemType Directory -Force -Path "dist" | Out-Null
-          Compress-Archive -Path $packageDir -DestinationPath "dist/sodium-plus-3.0.1-windows-x64-levilamina.zip" -Force
-          if (!(Test-Path "dist/sodium-plus-3.0.1-windows-x64-levilamina.zip")) { throw "ZIP package was not created." }
+          Compress-Archive -Path $packageDir -DestinationPath "dist/sodium-plus-3.1.2-windows-x64-levilamina.zip" -Force
+          $zipPath = (Resolve-Path "dist/sodium-plus-3.1.2-windows-x64-levilamina.zip").Path
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          $zip = [System.IO.Compression.ZipFile]::OpenRead($zipPath)
+          try {
+            $iconEntry = $zip.GetEntry("sodium-plus/icon.png")
+            $manifestEntry = $zip.GetEntry("sodium-plus/manifest.json")
+            if (!$iconEntry -or !$manifestEntry) { throw "Windows ZIP does not contain its icon and manifest." }
+            $reader = [System.IO.StreamReader]::new($manifestEntry.Open())
+            try { $packagedManifest = $reader.ReadToEnd() | ConvertFrom-Json }
+            finally { $reader.Dispose() }
+            if ($packagedManifest.icon -ne "icon.png") { throw "Packaged Windows manifest does not reference icon.png." }
+          } finally {
+            $zip.Dispose()
+          }
 
       - name: Upload Windows LeviLamina package
         uses: actions/upload-artifact@v4
         with:
           name: sodium-plus-windows-x64-levilamina
-          path: dist/sodium-plus-3.0.1-windows-x64-levilamina.zip
+          path: dist/sodium-plus-3.1.2-windows-x64-levilamina.zip
           if-no-files-found: error
           retention-days: 7
 
@@ -214,34 +242,39 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          test -s dist/android/sodium-plus-3.0.0-arm64-v8a.levipack
-          test -s dist/windows/sodium-plus-3.0.1-windows-x64-levilamina.zip
-          unzip -t dist/android/sodium-plus-3.0.0-arm64-v8a.levipack
-          unzip -t dist/windows/sodium-plus-3.0.1-windows-x64-levilamina.zip
+          test -s dist/android/sodium-plus-3.1.2-arm64-v8a.levipack
+          test -s dist/windows/sodium-plus-3.1.2-windows-x64-levilamina.zip
+          unzip -t dist/android/sodium-plus-3.1.2-arm64-v8a.levipack
+          unzip -t dist/windows/sodium-plus-3.1.2-windows-x64-levilamina.zip
 
       - name: Publish combined release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v3.0.1
+          tag_name: v3.1.2
           target_commitish: ${{ github.sha }}
-          name: Sodium+ v3.0.1 - Android + Windows LeviLamina
+          name: Sodium+ v3.1.2 - Android + Windows LeviLamina
           make_latest: true
           draft: false
           prerelease: false
           overwrite_files: true
           fail_on_unmatched_files: true
           files: |
-            dist/android/sodium-plus-3.0.0-arm64-v8a.levipack
-            dist/windows/sodium-plus-3.0.1-windows-x64-levilamina.zip
+            dist/android/sodium-plus-3.1.2-arm64-v8a.levipack
+            dist/windows/sodium-plus-3.1.2-windows-x64-levilamina.zip
           body: |
-            ## Sodium+ v3 - combined platform release
+            ## Sodium+ v3.1.2 — Android + Windows
 
-            - Android ARM64: LeviLauncher native preloader, Minecraft Bedrock 1.26.70; install sodium-plus-3.0.0-arm64-v8a.levipack.
-            - Windows x64: LeviLamina 26.60.x, Minecraft client 1.26.60.5; install the contents of sodium-plus-3.0.1-windows-x64-levilamina.zip in the LeviLamina mods directory. This hotfix arms D3D12/DXGI hooks before renderer startup and enables an FPS/state-call diagnostic overlay by default.
+            - Android ARM64: LeviLauncher native preloader for Minecraft Bedrock 1.26.70; install sodium-plus-3.1.2-arm64-v8a.levipack.
+            - Windows x64: LeviLamina 26.60.x / Minecraft client 1.26.60.5; install sodium-plus-3.1.2-windows-x64-levilamina.zip. The mod folder contains icon.png and its manifest icon entry.
+
+            Windows improvements:
+            - D3D12/DXGI entry-point hooks are armed synchronously during LeviLamina's load() callback, before the callback returns. The former background-thread setup could lose the race with Bedrock renderer/device initialization.
+            - The command-list fast path keeps one strong TLS entry reference and caches the current thread ID, avoiding per-state-call weak_ptr lock/refcount and thread-ID lookup overhead. Cross-thread command-list access still uses the per-list lock fallback.
+            - Diagnostic skip counters are off by default to avoid extra atomics on every intercepted D3D12 state call; the FPS/frame-time overlay remains available to verify that Present interception is active.
 
             Rendering exclusions:
-            - No entity frustum culling or entity-render skipping is included.
-            - No chunk-material cache, chunk-render cache, or chunk-renderer hooks are included.
-            - Bedrock's normal entity, block-entity, and chunk rendering paths remain unchanged.
+            - No entity frustum culling or entity-render skipping.
+            - No chunk-material cache, chunk-render cache, or chunk-renderer hooks.
+            - Bedrock's normal entity, block-entity and chunk rendering paths remain unchanged.
 
-            Android remains at 3.0.0. Windows 3.0.1 now initializes graphics interception before Bedrock renderer startup and shows runtime diagnostics by default. The D3D12 cache only skips redundant state setup calls; CI compilation and package validation are not a substitute for live in-game FPS testing.
+            CI verifies Android ARM64 and Windows x64 builds, package manifests, binary architecture and icon presence. This does not substitute for live Windows gameplay testing or guarantee a particular FPS uplift.

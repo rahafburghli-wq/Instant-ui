@@ -292,7 +292,7 @@ void writeDefaultConfig() {
 }
 
 void clearCommandStateCache() {
-    // Invalidate each thread's weak TLS cache before releasing map ownership.
+    // Bump the TLS generation before releasing map ownership; each thread refreshes on its next call.
     gCommandStateGeneration.fetch_add(1, std::memory_order_acq_rel);
     std::unique_lock mapLock(gCommandStateMapMutex);
     gCommandStates.clear();

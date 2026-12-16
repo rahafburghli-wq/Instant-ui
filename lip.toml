@@ -1,12 +1,12 @@
 format = 4
 id = "github.com/rahafburghli-wq/Instant-ui"
-version = "2.1.1"
+version = "3.1.2"
 
 [info]
 name = "Sodium+"
-description = "Adaptive FPS profiles for Minecraft Bedrock: Android ARM64 LeviLauncher Preloader and Windows x64 LeviLamina client (26.60.x)."
+description = "Sodium+ performance mod for Android ARM64 LeviLauncher and Windows x64 LeviLamina, with native platform icons and safe graphics-state caching."
 tags = ["optimization", "utility"]
-logo = "https://raw.githubusercontent.com/rahafburghli-wq/Instant-ui/main/native-mods/bedrock-sodium/icon.png?v=20261216d"
+logo = "https://raw.githubusercontent.com/rahafburghli-wq/Instant-ui/v3.1.2/native-mods/bedrock-sodium/icon.png"
 
 # Android ARM64 — keep the published LeviLauncher Preloader package unchanged.
 [[variants.""]]

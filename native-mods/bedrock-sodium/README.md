@@ -1,4 +1,4 @@
-# Sodium+ 3.0.0 (ARM64 LeviPack)
+# Sodium+ 3.1.2 (ARM64 LeviPack)
 
 Native Bedrock/LeviLauncher performance mod with device-aware maximum-FPS profiles and editable manual settings.
 
@@ -59,12 +59,12 @@ No fixed memory offsets, server packet hooks, movement edits or gameplay automat
 - LeviLauncher Android native preloader
 - Android NDK 28.2.13676358 (r28c)
 
-GitHub Actions builds sodium-plus-3.0.0-arm64-v8a.levipack.
+GitHub Actions builds sodium-plus-3.1.2-arm64-v8a.levipack.
 
 ## Install and test
 
 1. Remove older Sodium+ versions from LeviLauncher.
-2. Import sodium-plus-3.0.0-arm64-v8a.levipack.
+2. Import sodium-plus-3.1.2-arm64-v8a.levipack.
 3. Enable Sodium+ and check the detected tier in its Automatic optimization category.
 4. Test identical world and render settings before/after; compare average FPS and frame-time, not only peak FPS.
 5. If texture issues appear, disable Skip redundant GL texture binds; if program/shader issues appear, disable Skip redundant GL program binds.
@@ -73,7 +73,7 @@ GitHub Actions builds sodium-plus-3.0.0-arm64-v8a.levipack.
 Real-device behavior still needs to be tested on your phone.
 
 
-## Graphics and HUD options (3.0.0)
+## Graphics and HUD options (3.1.2)
 
 - The Sodium+ FPS/frame-time overlay is off by default. Enable it in the HUD / UI optimizations category only when needed; this overlay is not the game's HUD.
 - The HUD refresh interval can be adjusted from 250 to 2000 ms. Higher values reduce overlay refresh work.
@@ -90,7 +90,7 @@ The Android artifact uses EGL/OpenGL ES and the Android preloader. The separate 
 This build contains **no entity frustum culling**, **no chunk-material cache**, and **no chunk-renderer hooks or chunk-rendering modifications**. Bedrock's normal entity and chunk rendering paths are left intact. The existing GL state-call cache only skips redundant graphics-state binding calls; it does not skip entity or block rendering.
 
 
-## Sodium+ 3.0.0 hot-path changes
+## Sodium+ 3.1.2 hot-path changes
 
 - The active GL cache set is published as one atomic bitmask, so each hooked GL operation checks one cache-state value instead of repeatedly loading module, setting and hook-readiness flags.
 - Repeated capability toggles for selected GLES states are cached per EGL context; unknown and indexed-only state paths always pass through.
@@ -120,7 +120,7 @@ What they measure:
 The fake driver costs almost nothing, so these numbers are Sodium+'s own overhead only. They do not include the time a real driver saves when a call is skipped, and they are not an FPS measurement.
 
 
-## Scoped resource-deletion invalidation (3.0.0)
+## Scoped resource-deletion invalidation (3.1.2)
 
 Deleting a texture, buffer, vertex array, or framebuffer no longer flushes every GL state cache. Sodium+ maintains a separate object epoch for each cache category so other caches remain hot. For buffer, VAO and framebuffer deletion, membership checks are capped at four names. Larger batches invalidate only the matching cache in constant time rather than linearly scanning a potentially huge world/chunk resource-retirement list; tiny batches preserve unaffected cached bindings. Texture deletion clears a fixed-size binding-validity table and preserves the known active texture unit and unit limit. Epoch changes still invalidate the resource category across threads that share EGL contexts, so deleted names cannot be reused from stale cache state. Program link/delete invalidation is isolated to the program cache. Context changes and settings transitions still invalidate all applicable caches.
 
