@@ -10,7 +10,7 @@ SodiumPlusMod& SodiumPlusMod::getInstance() {
 }
 
 bool SodiumPlusMod::load() {
-    getSelf().getLogger().info("Sodium+ 3.1.3 loading for LeviLamina client.");
+    getSelf().getLogger().info("Sodium+ v1 loading for LeviLamina client.");
     // Client mods are loaded before Bedrock starts initializing its renderer.
     // Install D3D12/DXGI interception here; enable() runs too late for device creation.
     const bool started = SodiumPlusStart(
