@@ -1,4 +1,4 @@
-# Sodium+ 3.1.2 — Windows LeviLamina client
+# Sodium+ 3.1.3 — Windows LeviLamina client
 
 Windows x64 client mod for LeviLamina 26.60.x, targeting Minecraft client 1.26.60.5. This is separate from the Android LeviLauncher Preloader package.
 
@@ -12,7 +12,7 @@ Windows x64 client mod for LeviLamina 26.60.x, targeting Minecraft client 1.26.6
 - Arke detection disables state caching as a compatibility precaution.
 - The exact Sodium+ icon is included as `icon.png` and referenced by the Windows mod manifest. The ZIP packages the same PNG used by the Android LeviPack and LeviMC catalog.
 
-## 3.1.2 Windows fixes and optimizations
+## 3.1.3 Windows fixes and optimizations
 
 - D3D12 and DXGI hooks are installed synchronously during LeviLamina's `load()` callback. Hook installation no longer waits for a new worker thread, removing a scheduling race where Bedrock could create its renderer/device first.
 - The background worker now handles only the overlay and low-frequency config/compatibility polling.

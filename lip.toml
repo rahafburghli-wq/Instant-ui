@@ -1,12 +1,12 @@
 format = 4
 id = "github.com/rahafburghli-wq/Instant-ui"
-version = "3.1.2"
+version = "3.1.3"
 
 [info]
 name = "Sodium+"
-description = "Sodium+ 3.1.2: Android ARM64 and Windows x64 performance mod with native icons, early D3D12 hook startup and lower-overhead graphics-state caching."
+description = "Sodium+ 3.1.3: Android ARM64 and Windows x64 performance mod with exact native icons, early D3D12 hook startup and lower-overhead graphics-state caching."
 tags = ["optimization", "utility"]
-logo = "https://raw.githubusercontent.com/rahafburghli-wq/Instant-ui/v3.1.2/native-mods/bedrock-sodium/icon.png"
+logo = "https://raw.githubusercontent.com/rahafburghli-wq/Instant-ui/v3.1.3/native-mods/bedrock-sodium/icon.png"
 
 # Android ARM64 — keep the published LeviLauncher Preloader package unchanged.
 [[variants.""]]
@@ -15,7 +15,7 @@ platform = "android-arm64"
 
 [[variants."".assets]]
 type = "mcmod"
-urls = ["https://github.com/rahafburghli-wq/Instant-ui/releases/download/v2.1.0/sodium-plus-2.1.0-android-arm64.mcmod"]
+urls = ["https://github.com/rahafburghli-wq/Instant-ui/releases/download/v3.1.3/sodium-plus-3.1.3-android-arm64.mcmod"]
 
 # Windows x64 — real LeviLamina client mod (not the LeviLauncher preloader DLL).
 [[variants.""]]

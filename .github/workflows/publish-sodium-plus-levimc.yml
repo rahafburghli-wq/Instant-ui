@@ -1,11 +1,8 @@
 name: Publish Sodium+ for LeviMC (Android + Windows)
 
 on:
-  push:
-    branches: [main]
-    paths:
-      - "lip.toml"
-      - ".github/workflows/publish-sodium-plus-levimc.yml"
+  # Retained for manual legacy builds only; the current LeviMC release is
+  # produced by build-sodium-plus-levilamina.yml for LeviLamina Windows.
   workflow_dispatch:
 
 permissions:

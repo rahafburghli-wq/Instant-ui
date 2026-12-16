@@ -5,7 +5,7 @@
 Two separate components for Minecraft Bedrock 1.26.70 on LeviLauncher Android:
 
 - **Instant UI** — resource pack that sets supported UI screen/container transition times and loading-bar animation timing to zero.
-- **Sodium+ 3.1.2** — native performance mod with device-aware profiles, editable manual settings, and lower-overhead graphics-state caches.
+- **Sodium+ 3.1.3** — native performance mod with device-aware profiles, editable manual settings, and lower-overhead graphics-state caches.
 
 ## Instant UI
 
@@ -16,9 +16,9 @@ Build and test with Python 3.10+:
 
 This changes UI animation timing only. It does not shorten world loading, network delays, server responses, resource downloads or Minecraft initialization.
 
-## Sodium+ 3.1.2
+## Sodium+ 3.1.3
 
-- **Android ARM64:** LeviLauncher native preloader, Bedrock 1.26.70, packaged as a `.levipack`.
+- **Android ARM64:** LeviLauncher native preloader for Bedrock 1.26.70, packaged as a `.levipack`; LeviMC also receives a matching `.mcmod` catalog package.
 - **Windows x64:** LeviLamina 26.60.x / Minecraft client 1.26.60.5, packaged as a ZIP with its own `icon.png` and manifest icon entry.
 - Android keeps its EGL/OpenGL ES cache fast paths and device-aware profiles.
 - Windows arms D3D12/DXGI hooks synchronously during `load()` and uses a lower-overhead per-command-list D3D12 state cache with a safe cross-thread fallback.
@@ -27,11 +27,11 @@ This changes UI animation timing only. It does not shorten world loading, networ
 
 ### Rendering scope
 
-Sodium+ 3.1.2 contains **no entity frustum culling**, **no chunk-material cache**, and **no chunk-renderer hooks**. Normal entity, block-entity and chunk rendering remain on Bedrock's original paths. The graphics optimizations only skip redundant graphics-state setup calls.
+Sodium+ 3.1.3 contains **no entity frustum culling**, **no chunk-material cache**, and **no chunk-renderer hooks**. Normal entity, block-entity and chunk rendering remain on Bedrock's original paths. The graphics optimizations only skip redundant graphics-state setup calls.
 
 ### Performance expectations
 
-The 3.1.2 Windows changes remove an asynchronous startup race and reduce Sodium+'s per-state-call overhead. They do not overclock the phone, bypass thermal limits, or create extra GPU capacity. Apps such as YouTube can compete with Minecraft for system memory, CPU scheduling and GPU/video resources, so an in-game comparison needs to use the same background-app state.
+The 3.1.3 Windows changes remove an asynchronous startup race and reduce Sodium+'s per-state-call overhead. They do not overclock the phone, bypass thermal limits, or create extra GPU capacity. Apps such as YouTube can compete with Minecraft for system memory, CPU scheduling and GPU/video resources, so an in-game comparison needs to use the same background-app state.
 
 ### Benchmarks
 
