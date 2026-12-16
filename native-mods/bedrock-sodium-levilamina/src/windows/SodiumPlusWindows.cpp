@@ -184,7 +184,7 @@ std::atomic<bool> gLoggedPresent{false};
 
 HWND gOverlayWindow = nullptr;
 std::mutex gHudTextMutex;
-std::wstring gHudText = L"Sodium+ 3.1.3 | Waiting for frames";
+std::wstring gHudText = L"Sodium+ v1 | Waiting for frames";
 
 std::int64_t nowNs() {
     return std::chrono::duration_cast<std::chrono::nanoseconds>(
@@ -1045,7 +1045,7 @@ void refreshHudText() {
     std::wostringstream text;
     text.setf(std::ios::fixed);
     text.precision(1);
-    text << L"Sodium+ 3.1.3   " << gFramesPerSecond.load(std::memory_order_relaxed)
+    text << L"Sodium+ v1   " << gFramesPerSecond.load(std::memory_order_relaxed)
          << L" FPS   " << gFrameTimeMs.load(std::memory_order_relaxed) << L" ms";
     if (gHudShowStateStats.load(std::memory_order_relaxed)) {
         const auto pso = gSkippedPipelineStateCalls.load(std::memory_order_relaxed);
@@ -1275,7 +1275,7 @@ bool SodiumPlusStart(
     // Install D3D12/DXGI entry-point hooks before returning from LeviLamina's
     // load() callback. Deferring this work to a new worker thread could lose a
     // scheduling race with Bedrock's renderer and D3D12 device initialization.
-    logLine(L"Sodium+ 3.1.3 LeviLamina Windows x64 client loading; arming graphics hooks synchronously.");
+    logLine(L"Sodium+ v1 LeviLamina Windows x64 client loading; arming graphics hooks synchronously.");
     writeDefaultConfig();
     scanWindowsPerformanceProfile();
 
