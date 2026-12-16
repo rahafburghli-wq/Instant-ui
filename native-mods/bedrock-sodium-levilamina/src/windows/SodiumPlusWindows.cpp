@@ -44,7 +44,7 @@ std::atomic<bool> gManualVsyncOverride{false};
 std::atomic<bool> gHudManualOverride{false};
 std::atomic<bool> gHudStatsManualOverride{false};
 std::atomic<bool> gHudEnabled{true};
-std::atomic<bool> gHudShowStateStats{true};
+std::atomic<bool> gHudShowStateStats{false};
 std::atomic<int> gHudRefreshMs{500};
 std::atomic<bool> gArkeDetected{false};
 std::atomic<std::uint64_t> gTotalPhysicalMemory{0};
@@ -184,7 +184,7 @@ std::atomic<bool> gLoggedPresent{false};
 
 HWND gOverlayWindow = nullptr;
 std::mutex gHudTextMutex;
-std::wstring gHudText = L"Sodium+ 3.0.1 | Waiting for frames";
+std::wstring gHudText = L"Sodium+ 3.1.2 | Waiting for frames";
 
 std::int64_t nowNs() {
     return std::chrono::duration_cast<std::chrono::nanoseconds>(
@@ -286,7 +286,7 @@ void writeDefaultConfig() {
          << L"disable_vsync=0\n"
          << L"hud_enabled=1\n"
          << L"hud_manual_override=0\n"
-         << L"hud_show_state_stats=1\n"
+         << L"hud_show_state_stats=0\n"
          << L"hud_stats_manual_override=0\n"
          << L"hud_refresh_ms=500\n";
 }
@@ -394,7 +394,7 @@ void reloadConfig() {
     gHudManualOverride.store(hudManualOverride, std::memory_order_relaxed);
     gHudStatsManualOverride.store(hudStatsManualOverride, std::memory_order_relaxed);
     gHudEnabled.store(hudManualOverride ? hudEnabled : true, std::memory_order_relaxed);
-    gHudShowStateStats.store(hudStatsManualOverride ? hudShowStateStats : true, std::memory_order_relaxed);
+    // Per-call diagnostic atomics are opt-in so they do not burden the normal render path.\n    gHudShowStateStats.store(hudStatsManualOverride ? hudShowStateStats : false, std::memory_order_relaxed);
     gHudRefreshMs.store(std::clamp(refresh, 250, 2000), std::memory_order_relaxed);
 }
 
@@ -419,15 +419,21 @@ bool createHook(void* target, void* detour, void** original, const wchar_t* labe
     return true;
 }
 
-std::shared_ptr<CommandStateEntry> getCommandStateEntry(ID3D12GraphicsCommandList* list) {
-    if (!list) return {};
+DWORD cachedCurrentThreadId() noexcept {
+    thread_local const DWORD threadId = GetCurrentThreadId();
+    return threadId;
+}
 
-    // Keep only the most recently used command list in TLS. Command-list
-    // recording usually emits many state calls to one list in a row; this avoids
-    // a hash lookup and prevents a per-thread map from growing with transient lists.
+CommandStateEntry* getCommandStateEntry(ID3D12GraphicsCommandList* list) {
+    if (!list) return nullptr;
+
+    // Keep a strong reference to the most recently used command-list state in
+    // TLS. Repeated state calls avoid weak_ptr::lock() refcount traffic and the
+    // global map lookup. TLS also keeps an entry alive while a concurrent config
+    // reset clears map ownership.
     thread_local std::uint64_t cacheGeneration = 0;
     thread_local ID3D12GraphicsCommandList* cachedList = nullptr;
-    thread_local std::weak_ptr<CommandStateEntry> cachedEntry;
+    thread_local std::shared_ptr<CommandStateEntry> cachedEntry;
 
     const std::uint64_t generation =
         gCommandStateGeneration.load(std::memory_order_acquire);
@@ -437,25 +443,24 @@ std::shared_ptr<CommandStateEntry> getCommandStateEntry(ID3D12GraphicsCommandLis
         cacheGeneration = generation;
     }
 
-    std::shared_ptr<CommandStateEntry> entry;
-    if (cachedList == list) entry = cachedEntry.lock();
-    if (!entry) {
+    if (cachedList != list || !cachedEntry) {
+        cachedEntry.reset();
         {
             std::shared_lock mapLock(gCommandStateMapMutex);
             const auto found = gCommandStates.find(list);
-            if (found != gCommandStates.end()) entry = found->second;
+            if (found != gCommandStates.end()) cachedEntry = found->second;
         }
-        if (!entry) {
+        if (!cachedEntry) {
             std::unique_lock mapLock(gCommandStateMapMutex);
             auto& stored = gCommandStates[list];
             if (!stored) stored = std::make_shared<CommandStateEntry>();
-            entry = stored;
+            cachedEntry = stored;
         }
         cachedList = list;
-        cachedEntry = entry;
     }
 
-    const DWORD currentThread = GetCurrentThreadId();
+    auto* entry = cachedEntry.get();
+    const DWORD currentThread = cachedCurrentThreadId();
     DWORD ownerThread = entry->ownerThreadId.load(std::memory_order_relaxed);
     if (ownerThread == 0) {
         entry->ownerThreadId.compare_exchange_strong(
@@ -471,12 +476,12 @@ std::shared_ptr<CommandStateEntry> getCommandStateEntry(ID3D12GraphicsCommandLis
 
 bool commandStateIsThreadLocal(const CommandStateEntry& entry) {
     return !entry.sharedThreadAccess.load(std::memory_order_acquire) &&
-        entry.ownerThreadId.load(std::memory_order_relaxed) == GetCurrentThreadId();
+        entry.ownerThreadId.load(std::memory_order_relaxed) == cachedCurrentThreadId();
 }
 
 template <typename Predicate>
 bool commandStateMatches(ID3D12GraphicsCommandList* list, Predicate&& predicate) {
-    auto entry = getCommandStateEntry(list);
+    auto* entry = getCommandStateEntry(list);
     if (!entry) return false;
     if (commandStateIsThreadLocal(*entry)) return predicate(entry->state);
     std::shared_lock stateLock(entry->stateMutex);
@@ -485,7 +490,7 @@ bool commandStateMatches(ID3D12GraphicsCommandList* list, Predicate&& predicate)
 
 template <typename Mutator>
 void updateCommandState(ID3D12GraphicsCommandList* list, Mutator&& mutator) {
-    auto entry = getCommandStateEntry(list);
+    auto* entry = getCommandStateEntry(list);
     if (!entry) return;
     if (commandStateIsThreadLocal(*entry)) {
         mutator(entry->state);
@@ -1040,7 +1045,7 @@ void refreshHudText() {
     std::wostringstream text;
     text.setf(std::ios::fixed);
     text.precision(1);
-    text << L"Sodium+ 3.0.1   " << gFramesPerSecond.load(std::memory_order_relaxed)
+    text << L"Sodium+ 3.1.2   " << gFramesPerSecond.load(std::memory_order_relaxed)
          << L" FPS   " << gFrameTimeMs.load(std::memory_order_relaxed) << L" ms";
     if (gHudShowStateStats.load(std::memory_order_relaxed)) {
         const auto pso = gSkippedPipelineStateCalls.load(std::memory_order_relaxed);
@@ -1217,17 +1222,8 @@ void installModuleHooks() {
 }
 
 DWORD WINAPI initializeThreadProc(void*) {
-    logLine(L"Sodium+ 3.0.1 LeviLamina Windows x64 client loaded; arming graphics hooks before renderer startup.");
-    writeDefaultConfig();
-    scanWindowsPerformanceProfile();
-
-    const bool arke = detectArkeFolder();
-    gArkeDetected.store(arke, std::memory_order_relaxed);
-    if (arke) logLine(L"Arke detected beside Sodium+; redundant D3D12 state-call suppression is disabled.");
-
-    reloadConfig();
-    installModuleHooks();
-
+    // Renderer hooks are installed synchronously by SodiumPlusStart on the
+    // LeviLamina load() thread. This worker owns only the overlay and polling.
     gOverlayThread = CreateThread(nullptr, 0, overlayThreadProc, nullptr, 0, nullptr);
     if (!gOverlayThread) logLine(L"HUD overlay thread could not be started.");
 
@@ -1266,16 +1262,43 @@ bool SodiumPlusStart(
     gConfigDirectory = configDirectory.empty() ? (modDirectory / L"config") : configDirectory;
     gConfigPath = gConfigDirectory / L"config.ini";
     gLogPath = gConfigDirectory / L"SodiumPlus.log";
+    gOverlayWindow = nullptr;
     gOverlayThread = nullptr;
+    gWorkerThread = nullptr;
 
     std::error_code ec;
     std::filesystem::create_directories(gConfigDirectory, ec);
     if (ec) return false;
 
     gRunning.store(true, std::memory_order_relaxed);
+
+    // Install D3D12/DXGI entry-point hooks before returning from LeviLamina's
+    // load() callback. Deferring this work to a new worker thread could lose a
+    // scheduling race with Bedrock's renderer and D3D12 device initialization.
+    logLine(L"Sodium+ 3.1.2 LeviLamina Windows x64 client loading; arming graphics hooks synchronously.");
+    writeDefaultConfig();
+    scanWindowsPerformanceProfile();
+
+    const bool arke = detectArkeFolder();
+    gArkeDetected.store(arke, std::memory_order_relaxed);
+    if (arke) logLine(L"Arke detected beside Sodium+; redundant D3D12 state-call suppression is disabled.");
+
+    reloadConfig();
+    installModuleHooks();
+
+    // Start the non-render-critical overlay/config worker only after hooks exist.
     gWorkerThread = CreateThread(nullptr, 0, initializeThreadProc, nullptr, 0, nullptr);
     if (!gWorkerThread) {
         gRunning.store(false, std::memory_order_relaxed);
+        {
+            std::lock_guard hookLock(gHookMutex);
+            for (void* target : gInstalledHookTargets) {
+                MH_DisableHook(target);
+                MH_RemoveHook(target);
+            }
+            gInstalledHookTargets.clear();
+        }
+        clearCommandStateCache();
         return false;
     }
     return true;
