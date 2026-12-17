@@ -81,6 +81,8 @@ jobs:
               "bedrock_sodium/manifest.json",
               "bedrock_sodium/libbedrock_sodium.so",
               "bedrock_sodium/icon.png",
+              "bedrock_sodium/config/config.json",
+              "bedrock_sodium/config/config.schema.json",
           }
           with zipfile.ZipFile(path) as archive:
               names = {name for name in archive.namelist() if not name.endswith("/")}
