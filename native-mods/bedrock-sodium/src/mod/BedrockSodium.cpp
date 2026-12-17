@@ -108,7 +108,13 @@ void persistCurrentConfig() {
     std::lock_guard<std::mutex> lock(gConfigFileMutex);
     if (!gConfigFile) return;
     gConfigFile->value() = configSnapshotFromRuntime();
-    (void)gConfigFile->save();
+    if (!gConfigFile->save()) {
+        if (auto *mod = gMod.load(std::memory_order_acquire)) {
+            mod->getLogger().warn(
+                "Could not save Sodium+ settings to {}",
+                gConfigFile->configPath().string());
+        }
+    }
 }
 
 void applyPersistedConfig() {
