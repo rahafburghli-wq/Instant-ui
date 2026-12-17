@@ -33,26 +33,35 @@ The D3D12 state cache only skips redundant graphics-state setup calls. It does n
 
 ## Configuration
 
-The mod creates `config.ini` in its LeviLamina mod config directory and rereads it approximately once per second:
+The package includes `config/config.toml` and `config/config.schema.json`, so LeviLauncher can expose it in the **Configure** editor. The mod also supports legacy `config.ini` files from earlier installs; new installs use TOML. Restart Minecraft after changing renderer settings.
 
-```ini
-auto_optimize=1
-hud_ui_manual_override=0
-optimize_hud_ui_state_calls=1
-vsync_manual_override=0
-disable_vsync=0
-hud_enabled=1
-hud_manual_override=0
-hud_show_state_stats=0
-hud_stats_manual_override=0
-hud_refresh_ms=500
+```toml
+auto_optimize = true
+hud_ui_manual_override = false
+optimize_hud_ui_state_calls = true
+vsync_manual_override = false
+disable_vsync = false
+frame_limit_manual_override = false
+unlock_renderdragon_fps = true
+hud_enabled = true
+hud_manual_override = false
+hud_show_state_stats = false
+hud_stats_manual_override = false
+hud_refresh_ms = 500
 ```
 
-- Set `auto_optimize=0` to disable automatic hardware tier selection.
-- For manual state caching, set `hud_ui_manual_override=1` and `optimize_hud_ui_state_calls=1` or `0`.
-- For manual VSync control, set `vsync_manual_override=1` and `disable_vsync=1` or `0`.
-- The FPS/frame-time overlay is enabled by default; hide it with `hud_manual_override=1` and `hud_enabled=0`.
-- To enable skipped-call counters, set `hud_stats_manual_override=1` and `hud_show_state_stats=1`.
+- Set `auto_optimize = false` to disable automatic hardware tier selection.
+- For manual state caching, set `hud_ui_manual_override = true` and `optimize_hud_ui_state_calls = true` or `false`.
+- For manual VSync control, set `vsync_manual_override = true` and `disable_vsync = true` or `false`.
+- For manual RenderDragon frame-limit control, set `frame_limit_manual_override = true` and `unlock_renderdragon_fps = true` or `false`. Automatic mode enables it on the detected Maximum FPS tier.
+- The FPS/frame-time overlay is enabled by default; hide it with `hud_manual_override = true` and `hud_enabled = false`.
+- To enable skipped-call counters, set `hud_stats_manual_override = true` and `hud_show_state_stats = true`.
 - `hud_refresh_ms` is clamped to 250–2000 ms.
+
+## FPS testing note
+
+The Windows build now also targets RenderDragon's own frame-time limiter, in addition to DXGI/VSync. This can remove a software cap when that cap is the bottleneck, but it does not lower GPU load, CPU world simulation, or draw-call cost. A GPU-bound scene may show little or no FPS increase. The HUD reports whether the RenderDragon cap hook applied.
+
+Catalyst-style entity, block-entity, terrain-detail and particle distance controls are not all implemented yet. Do not treat the current build as feature parity with Catalyst.
 
 CI validates compilation, the Windows x64 binary, manifest metadata, and icon presence. A live Minecraft/LeviLamina test is still required to measure actual FPS and frame-time changes.

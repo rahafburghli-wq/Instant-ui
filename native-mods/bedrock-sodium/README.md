@@ -42,6 +42,10 @@ The "Optimize HUD / UI graphics state" switch controls the shared GL caches. On 
 
 Manual values take priority over subsequent scans until Reset manual overrides is pressed.
 
+### Editable LeviLauncher config
+
+The Android LeviPack now includes `config/config.json` and `config/config.schema.json`. LeviLauncher's **Configure** editor can use these files, while the in-game Sodium+ Mod Menu remains available. Settings changed in the in-game menu are saved to the JSON config; edits made outside the game take effect the next time Minecraft loads Sodium+.
+
 ## UI responsiveness
 
 Instant UI overrides Bedrock's standard UI transition timing variables and loading-bar animation timing to zero. This removes supported visual animation delays only. It does not shorten world loading, server response time, resource downloads or game initialization.

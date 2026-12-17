@@ -5,11 +5,24 @@
 #include <dxgi1_2.h>
 #include <MinHook.h>
 
+#define D3D12_RAYTRACING_GEOMETRY_DESC D3D12_RAYTRACING_GEOMETRY_DESC
+#define D3D12_FEATURE_DATA_ARCHITECTURE D3D12_FEATURE_DATA_ARCHITECTURE
+#define D3D12_FEATURE_DATA_D3D12_OPTIONS D3D12_FEATURE_DATA_D3D12_OPTIONS
+#include <ll/api/memory/Hook.h>
+#include <mc/client/game/MinecraftGame.h>
+#include <mc/common/Globals.h>
+#include <mc/deps/minecraft_renderer/framebuilder/FrameBuilder.h>
+#undef D3D12_FEATURE_DATA_D3D12_OPTIONS
+#undef D3D12_FEATURE_DATA_ARCHITECTURE
+#undef D3D12_RAYTRACING_GEOMETRY_DESC
+
 #include <algorithm>
 #include <array>
 #include <atomic>
 #include <cstring>
 #include <chrono>
+#include <cmath>
+#include <optional>
 #include <cstdint>
 #include <cwctype>
 #include <filesystem>
@@ -32,10 +45,20 @@ HMODULE gModule = nullptr;
 std::filesystem::path gModDirectory;
 std::filesystem::path gConfigDirectory;
 std::filesystem::path gConfigPath;
+std::filesystem::path gLegacyConfigPath;
 std::filesystem::path gLogPath;
 
 std::atomic<bool> gRunning{false};
 std::atomic<bool> gDisableVsync{false};
+std::atomic<bool> gUnlockRenderDragonFps{false};
+std::atomic<bool> gManualFrameLimitOverride{false};
+std::atomic<bool> gFramePacingHookReady{false};
+std::atomic<bool> gFrameLimitRemoved{false};
+std::atomic<bool> gLoggedRenderDragonUnlock{false};
+std::atomic<unsigned> gFramePacingGeneration{1};
+std::atomic<float> gOriginalRenderDragonTarget{0.0f};
+std::atomic<bool> gOriginalRenderDragonTargetKnown{false};
+std::atomic<void*> gRenderDragonFrameBuilder{nullptr};
 std::atomic<bool> gSkipPipelineState{false};
 std::atomic<bool> gSkipRootSignature{false};
 std::atomic<bool> gAutoOptimize{true};
@@ -205,6 +228,100 @@ void logLine(const std::wstring& message) {
     }
 }
 
+
+using SodiumPlusFrameBuilder = mce::framebuilder::FrameBuilder;
+
+void restoreRenderDragonFrameLimit();
+
+LL_TYPE_INSTANCE_HOOK(
+    SodiumPlusRendererUpdateHook,
+    ll::memory::HookPriority::Normal,
+    MinecraftGame,
+    &MinecraftGame::$update,
+    void
+) {
+    origin();
+    if (!gRunning.load(std::memory_order_relaxed)) return;
+    if (!gUnlockRenderDragonFps.load(std::memory_order_relaxed)) {
+        // If a live config reload turns the feature off, restore the renderer's
+        // previous target rather than leaving its pacing state modified.
+        if (gFrameLimitRemoved.load(std::memory_order_relaxed)) {
+            restoreRenderDragonFrameLimit();
+        }
+        return;
+    }
+
+    static SodiumPlusFrameBuilder* previousBuilder = nullptr;
+    static unsigned generation = 0;
+    static bool previousWorld = false;
+    static float lastTarget = 0.0f;
+    static auto nextCheck = std::chrono::steady_clock::time_point{};
+
+    const auto now = std::chrono::steady_clock::now();
+    if (generation == gFramePacingGeneration.load(std::memory_order_relaxed) &&
+        now < nextCheck) return;
+    nextCheck = now + 1s;
+
+    const unsigned currentGeneration =
+        gFramePacingGeneration.load(std::memory_order_relaxed);
+    const bool inWorld = this->isInGame();
+    auto* builder = renderDragonFrameBuilder();
+    if (!builder || !builder->initialized()) {
+        previousBuilder = nullptr;
+        generation = currentGeneration;
+        gFrameLimitRemoved.store(false, std::memory_order_relaxed);
+        gRenderDragonFrameBuilder.store(nullptr, std::memory_order_relaxed);
+        return;
+    }
+
+    const float before = builder->getTargetFrameTime();
+    const bool first = previousBuilder != builder ||
+        generation != currentGeneration || previousWorld != inWorld;
+    const bool changed = std::isfinite(before) &&
+        (!std::isfinite(lastTarget) || std::abs(before - lastTarget) > 0.0001f);
+    if (!first && !changed) return;
+
+    if (previousBuilder != builder &&
+        std::isfinite(before) && before > 0.0f) {
+        gOriginalRenderDragonTarget.store(before, std::memory_order_relaxed);
+        gOriginalRenderDragonTargetKnown.store(true, std::memory_order_relaxed);
+    }
+
+    // RenderDragon has its own frame target; DXGI Present interval changes alone
+    // do not remove this internal limiter.
+    builder->updateFramePacing(false);
+    builder->updateFrameRateLimit(std::nullopt);
+    lastTarget = builder->getTargetFrameTime();
+    previousBuilder = builder;
+    previousWorld = inWorld;
+    generation = currentGeneration;
+
+    gRenderDragonFrameBuilder.store(builder, std::memory_order_relaxed);
+    gFrameLimitRemoved.store(true, std::memory_order_relaxed);
+    if (!gLoggedRenderDragonUnlock.exchange(true, std::memory_order_relaxed)) {
+        logLine(L"RenderDragon frame-rate limiter disabled by Sodium+.");
+    }
+}
+
+void restoreRenderDragonFrameLimit() {
+    auto* builder = static_cast<SodiumPlusFrameBuilder*>(
+        gRenderDragonFrameBuilder.load(std::memory_order_relaxed));
+    if (!builder || !builder->initialized() ||
+        !gFrameLimitRemoved.exchange(false, std::memory_order_relaxed)) {
+        return;
+    }
+
+    const float previousTarget =
+        gOriginalRenderDragonTarget.load(std::memory_order_relaxed);
+    if (gOriginalRenderDragonTargetKnown.load(std::memory_order_relaxed) &&
+        std::isfinite(previousTarget) && previousTarget > 0.0f) {
+        builder->updateFrameRateLimit(previousTarget);
+    }
+    builder->updateFramePacing(true);
+    gRenderDragonFrameBuilder.store(nullptr, std::memory_order_relaxed);
+    logLine(L"Restored the original RenderDragon frame-pacing mode.");
+}
+
 std::wstring trim(std::wstring value) {
     const auto first = std::find_if_not(value.begin(), value.end(),
         [](wchar_t c) { return std::iswspace(c) != 0; });
@@ -271,24 +388,27 @@ bool detectArkeFolder() {
 void writeDefaultConfig() {
     std::error_code ec;
     std::filesystem::create_directories(gConfigDirectory, ec);
-    if (std::filesystem::exists(gConfigPath, ec)) return;
+    if (std::filesystem::exists(gConfigPath, ec) ||
+        std::filesystem::exists(gLegacyConfigPath, ec)) return;
     std::wofstream file(gConfigPath);
     if (!file) {
-        logLine(L"Could not create config.ini.");
+        logLine(L"Could not create config.toml.");
         return;
     }
-    file << L"# Sodium+ LeviLamina Windows client settings. Close Minecraft before editing.\n"
-         << L"# Automatic mode scans RAM and logical CPU count.\n"
-         << L"auto_optimize=1\n"
-         << L"hud_ui_manual_override=0\n"
-         << L"optimize_hud_ui_state_calls=1\n"
-         << L"vsync_manual_override=0\n"
-         << L"disable_vsync=0\n"
-         << L"hud_enabled=1\n"
-         << L"hud_manual_override=0\n"
-         << L"hud_show_state_stats=0\n"
-         << L"hud_stats_manual_override=0\n"
-         << L"hud_refresh_ms=500\n";
+    file << L"# Sodium+ LeviLamina Windows client settings. Restart Minecraft after editing.\n"
+         << L"# Automatic mode selects safe options from detected PC hardware.\n"
+         << L"auto_optimize = true\n"
+         << L"hud_ui_manual_override = false\n"
+         << L"optimize_hud_ui_state_calls = true\n"
+         << L"vsync_manual_override = false\n"
+         << L"disable_vsync = false\n"
+         << L"frame_limit_manual_override = false\n"
+         << L"unlock_renderdragon_fps = true\n"
+         << L"hud_enabled = true\n"
+         << L"hud_manual_override = false\n"
+         << L"hud_show_state_stats = false\n"
+         << L"hud_stats_manual_override = false\n"
+         << L"hud_refresh_ms = 500\n";
 }
 
 void clearCommandStateCache() {
@@ -301,6 +421,11 @@ void clearCommandStateCache() {
 void reloadConfig() {
     writeDefaultConfig();
     std::wifstream file(gConfigPath);
+    if (!file && !gLegacyConfigPath.empty()) {
+        file.clear();
+        file.open(gLegacyConfigPath);
+        if (file) logLine(L"Loading legacy config.ini; new installs use config.toml.");
+    }
     if (!file) return;
 
     const bool previousSkipPipeline = gSkipPipelineState.load(std::memory_order_relaxed);
@@ -309,6 +434,8 @@ void reloadConfig() {
     bool autoOptimize = gAutoOptimize.load(std::memory_order_relaxed);
     bool manualHudUiOverride = gManualHudUiOverride.load(std::memory_order_relaxed);
     bool manualVsyncOverride = gManualVsyncOverride.load(std::memory_order_relaxed);
+    bool manualFrameLimitOverride = gManualFrameLimitOverride.load(std::memory_order_relaxed);
+    bool unlockRenderDragonFps = gUnlockRenderDragonFps.load(std::memory_order_relaxed);
     bool hudUiOptimization = previousSkipPipeline && previousSkipRoot;
     bool disableVsync = gDisableVsync.load(std::memory_order_relaxed);
     bool hudEnabled = gHudEnabled.load(std::memory_order_relaxed);
@@ -321,6 +448,8 @@ void reloadConfig() {
     bool sawVsyncSetting = false;
     bool sawHudUiManualSetting = false;
     bool sawVsyncManualSetting = false;
+    bool sawFrameLimitSetting = false;
+    bool sawFrameLimitManualSetting = false;
 
     std::wstring line;
     while (std::getline(file, line)) {
@@ -344,6 +473,12 @@ void reloadConfig() {
         } else if (key == L"disable_vsync") {
             disableVsync = parseBool(value, disableVsync);
             sawVsyncSetting = true;
+        } else if (key == L"frame_limit_manual_override") {
+            manualFrameLimitOverride = parseBool(value, manualFrameLimitOverride);
+            sawFrameLimitManualSetting = true;
+        } else if (key == L"unlock_renderdragon_fps") {
+            unlockRenderDragonFps = parseBool(value, unlockRenderDragonFps);
+            sawFrameLimitSetting = true;
         }
         // Backward compatibility with the first Windows preview config.
         else if (key == L"skip_redundant_pipeline_state") {
@@ -364,6 +499,7 @@ void reloadConfig() {
     // Older configs had an explicit setting but no separate manual-override flag.
     if (!sawHudUiManualSetting && sawHudUiSetting) manualHudUiOverride = true;
     if (!sawVsyncManualSetting && sawVsyncSetting) manualVsyncOverride = true;
+    if (!sawFrameLimitManualSetting && sawFrameLimitSetting) manualFrameLimitOverride = true;
 
     const PerformanceTier tier = gPerformanceTier.load(std::memory_order_relaxed);
     const bool tierSupportsStateCaching =
@@ -373,6 +509,9 @@ void reloadConfig() {
         : (autoOptimize && tierSupportsStateCaching);
     const bool requestedDisableVsync = manualVsyncOverride
         ? disableVsync
+        : (autoOptimize && tier == PerformanceTier::High);
+    const bool requestedUnlockRenderDragonFps = manualFrameLimitOverride
+        ? unlockRenderDragonFps
         : (autoOptimize && tier == PerformanceTier::High);
 
     const bool arkePresent = gArkeDetected.load(std::memory_order_relaxed);
@@ -388,13 +527,20 @@ void reloadConfig() {
     gManualHudUiOverride.store(manualHudUiOverride, std::memory_order_relaxed);
     gManualVsyncOverride.store(manualVsyncOverride, std::memory_order_relaxed);
     gDisableVsync.store(requestedDisableVsync, std::memory_order_relaxed);
+    gManualFrameLimitOverride.store(manualFrameLimitOverride, std::memory_order_relaxed);
+    const bool previousFrameLimit = gUnlockRenderDragonFps.exchange(
+        requestedUnlockRenderDragonFps, std::memory_order_relaxed);
+    if (previousFrameLimit != requestedUnlockRenderDragonFps) {
+        gFramePacingGeneration.fetch_add(1, std::memory_order_relaxed);
+    }
     gSkipPipelineState.store(effectiveSkipPipeline, std::memory_order_relaxed);
     gSkipRootSignature.store(effectiveSkipRoot, std::memory_order_relaxed);
     // Make first-run status visible; 3.0.0 configs can opt out only explicitly.
     gHudManualOverride.store(hudManualOverride, std::memory_order_relaxed);
     gHudStatsManualOverride.store(hudStatsManualOverride, std::memory_order_relaxed);
     gHudEnabled.store(hudManualOverride ? hudEnabled : true, std::memory_order_relaxed);
-    // Per-call diagnostic atomics are opt-in so they do not burden the normal render path.\n    gHudShowStateStats.store(hudStatsManualOverride ? hudShowStateStats : false, std::memory_order_relaxed);
+    // Per-call diagnostic atomics are opt-in so they do not burden the normal render path.
+    gHudShowStateStats.store(hudStatsManualOverride ? hudShowStateStats : false, std::memory_order_relaxed);
     gHudRefreshMs.store(std::clamp(refresh, 250, 2000), std::memory_order_relaxed);
 }
 
@@ -1046,7 +1192,9 @@ void refreshHudText() {
     text.setf(std::ios::fixed);
     text.precision(1);
     text << L"Sodium+ v1   " << gFramesPerSecond.load(std::memory_order_relaxed)
-         << L" FPS   " << gFrameTimeMs.load(std::memory_order_relaxed) << L" ms";
+         << L" FPS   " << gFrameTimeMs.load(std::memory_order_relaxed) << L" ms"
+         << (gFrameLimitRemoved.load(std::memory_order_relaxed)
+             ? L"   RD cap: off" : L"   RD cap: active");
     if (gHudShowStateStats.load(std::memory_order_relaxed)) {
         const auto pso = gSkippedPipelineStateCalls.load(std::memory_order_relaxed);
         const auto root = gSkippedRootSignatureCalls.load(std::memory_order_relaxed);
@@ -1260,7 +1408,8 @@ bool SodiumPlusStart(
     gModule = static_cast<HMODULE>(moduleHandle);
     gModDirectory = modDirectory;
     gConfigDirectory = configDirectory.empty() ? (modDirectory / L"config") : configDirectory;
-    gConfigPath = gConfigDirectory / L"config.ini";
+    gConfigPath = gConfigDirectory / L"config.toml";
+    gLegacyConfigPath = gConfigDirectory / L"config.ini";
     gLogPath = gConfigDirectory / L"SodiumPlus.log";
     gOverlayWindow = nullptr;
     gOverlayThread = nullptr;
@@ -1286,6 +1435,15 @@ bool SodiumPlusStart(
     reloadConfig();
     installModuleHooks();
 
+    const int framePacingHookStatus = SodiumPlusRendererUpdateHook::hook(true);
+    const bool framePacingHookReady = framePacingHookStatus == 0;
+    gFramePacingHookReady.store(framePacingHookReady, std::memory_order_relaxed);
+    if (framePacingHookReady) {
+        logLine(L"RenderDragon frame-pacing hook installed before renderer startup.");
+    } else {
+        logLine(L"RenderDragon frame-pacing hook unavailable; internal FPS cap remains unchanged.");
+    }
+
     // Start the non-render-critical overlay/config worker only after hooks exist.
     gWorkerThread = CreateThread(nullptr, 0, initializeThreadProc, nullptr, 0, nullptr);
     if (!gWorkerThread) {
@@ -1299,6 +1457,8 @@ bool SodiumPlusStart(
             gInstalledHookTargets.clear();
         }
         clearCommandStateCache();
+        if (framePacingHookReady) SodiumPlusRendererUpdateHook::unhook(true);
+        gFramePacingHookReady.store(false, std::memory_order_relaxed);
         return false;
     }
     return true;
@@ -1307,6 +1467,10 @@ bool SodiumPlusStart(
 bool SodiumPlusStop() {
     std::lock_guard lifecycleLock(gLifecycleMutex);
     gRunning.store(false, std::memory_order_relaxed);
+    restoreRenderDragonFrameLimit();
+    if (gFramePacingHookReady.exchange(false, std::memory_order_relaxed)) {
+        SodiumPlusRendererUpdateHook::unhook(true);
+    }
 
     if (gWorkerThread) {
         WaitForSingleObject(gWorkerThread, INFINITE);

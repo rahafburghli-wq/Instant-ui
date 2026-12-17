@@ -18,14 +18,16 @@ This changes UI animation timing only. It does not shorten world loading, networ
 
 ## Sodium+ v1
 
-- **Android ARM64:** LeviLauncher native preloader for Bedrock 1.26.70 and 1.26.71 (`1.26.7*` manifest prefix), packaged as a `.levipack`; LeviMC also receives a matching `.mcmod` catalog package.
-- **Windows x64:** LeviLamina 26.60.x / Minecraft client 1.26.60.5, packaged as a ZIP with its own `icon.png` and manifest icon entry.
+- **Android ARM64:** LeviLauncher native preloader for Bedrock 1.26.70 and 1.26.71 (`1.26.7*` manifest prefix), packaged as a `.levipack`; LeviMC also receives a matching `.mcmod` catalog package. The package now carries editable `config/config.json` and `config/config.schema.json` files.
+- **Windows x64:** LeviLamina 26.60.x / Minecraft client 1.26.60.5, packaged as a ZIP with its own `icon.png`, manifest icon entry, editable `config/config.toml`, and its schema.
 - Android avoids per-texture-bind epoch checks on the steady-state GL path; texture-cache invalidation is paid on the rarer cleanup path. The optional FPS overlay callback is also bypassed when the overlay is off.
-- Windows is included in the v1 release and rebuilt with matching package metadata; its renderer implementation is unchanged in this update.
-- The Windows FPS/frame-time overlay remains available for verification; diagnostic state-call counters are opt-in and off by default.
+- Windows includes a RenderDragon frame-pacing hook in addition to DXGI/VSync handling. It removes the engine's software frame cap when that cap is the limiting factor; it does not reduce GPU rendering workload and is not guaranteed to increase FPS in GPU-bound worlds.
+- The Windows FPS/frame-time overlay reports whether RenderDragon's cap was removed; diagnostic state-call counters are opt-in and off by default.
 - GL resource deletion now invalidates only the matching resource cache category; texture deletion preserves already-known texture-unit metadata instead of forcing a full cache reset.
 
 ### Rendering scope
+
+The Catalyst-inspired development branch is still being built and tested separately. The current test branch targets the FPS limiter and editable config workflow first; the other renderer-heavy Catalyst options are not claimed as implemented yet.
 
 Sodium+ v1 contains **no entity frustum culling**, **no chunk-material cache**, and **no chunk-renderer hooks**. Normal entity, block-entity and chunk rendering remain on Bedrock's original paths. The graphics optimizations only skip redundant graphics-state setup calls.
 
