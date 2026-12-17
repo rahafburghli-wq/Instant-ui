@@ -45,6 +45,10 @@ add_library(bedrock_sodium SHARED
 target_include_directories(bedrock_sodium PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/src"
     "${PRELOADER_ANDROID_ROOT}/include"
+    # Config.hpp is header-only and includes these preloader FetchContent dependencies.
+    "${CMAKE_BINARY_DIR}/_deps/boost_pfr-src/include"
+    "${CMAKE_BINARY_DIR}/_deps/magic_enum-src/include"
+    "${CMAKE_BINARY_DIR}/_deps/nlohmann_json-src/include"
 )
 
 target_compile_options(bedrock_sodium PRIVATE
