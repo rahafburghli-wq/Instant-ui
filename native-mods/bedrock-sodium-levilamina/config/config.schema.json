@@ -1,0 +1,83 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Sodium+ Windows Settings",
+  "description": "Windows LeviLamina client settings. Restart Minecraft after changes.",
+  "type": "object",
+  "properties": {
+    "auto_optimize": {
+      "type": "boolean",
+      "title": "Automatic Optimization",
+      "description": "Choose a profile from physical RAM and logical processor count.",
+      "default": true
+    },
+    "hud_ui_manual_override": {
+      "type": "boolean",
+      "title": "Manual HUD/UI State Optimization Override",
+      "description": "Use the explicit optimize_hud_ui_state_calls value instead of automatic tier selection.",
+      "default": false
+    },
+    "optimize_hud_ui_state_calls": {
+      "type": "boolean",
+      "title": "Optimize HUD/UI Graphics State",
+      "description": "Skip repeated D3D12 state setup calls when supported. Does not skip draws or chunk/entity rendering.",
+      "default": true
+    },
+    "vsync_manual_override": {
+      "type": "boolean",
+      "title": "Manual VSync Override",
+      "description": "Use the explicit disable_vsync value instead of automatic tier selection.",
+      "default": false
+    },
+    "disable_vsync": {
+      "type": "boolean",
+      "title": "Disable VSync",
+      "description": "Request uncapped presentation where DXGI and the display permit it.",
+      "default": false
+    },
+    "frame_limit_manual_override": {
+      "type": "boolean",
+      "title": "Manual RenderDragon FPS Limit Override",
+      "description": "Use unlock_renderdragon_fps rather than the automatic hardware profile.",
+      "default": false
+    },
+    "unlock_renderdragon_fps": {
+      "type": "boolean",
+      "title": "Unlock RenderDragon FPS",
+      "description": "Disable RenderDragon's internal frame-rate target. This does not reduce GPU load or rendering workload.",
+      "default": true
+    },
+    "hud_enabled": {
+      "type": "boolean",
+      "title": "Show FPS Overlay",
+      "description": "Display Sodium+ FPS and frame-time overlay.",
+      "default": true
+    },
+    "hud_manual_override": {
+      "type": "boolean",
+      "title": "Manual FPS Overlay Override",
+      "description": "Allow hud_enabled to control the overlay rather than forcing it visible.",
+      "default": false
+    },
+    "hud_show_state_stats": {
+      "type": "boolean",
+      "title": "Show D3D12 State-Call Counters",
+      "description": "Collect and display skipped-call counters. Adds measurement overhead.",
+      "default": false
+    },
+    "hud_stats_manual_override": {
+      "type": "boolean",
+      "title": "Manual D3D12 Counter Override",
+      "description": "Allow hud_show_state_stats to enable or disable counters.",
+      "default": false
+    },
+    "hud_refresh_ms": {
+      "type": "integer",
+      "minimum": 250,
+      "maximum": 2000,
+      "title": "Overlay Refresh Interval",
+      "description": "Overlay refresh period in milliseconds.",
+      "default": 500
+    }
+  },
+  "required": []
+}

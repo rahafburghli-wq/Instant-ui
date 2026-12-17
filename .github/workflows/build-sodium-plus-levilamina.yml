@@ -216,6 +216,13 @@ jobs:
           $entryPath = Join-Path $packageDir $manifest.entry
           if (!(Test-Path $entryPath)) { throw "Native entry DLL missing: $entryPath" }
 
+          # Include editable TOML config and its schema so LeviLauncher Configure can discover them.
+          $configSource = "native-mods/bedrock-sodium-levilamina/config"
+          $configTarget = Join-Path $packageDir "config"
+          New-Item -ItemType Directory -Force -Path $configTarget | Out-Null
+          Copy-Item -Path (Join-Path $configSource "config.toml") -Destination $configTarget -Force
+          Copy-Item -Path (Join-Path $configSource "config.schema.json") -Destination $configTarget -Force
+
           # Package the exact same icon used by the Android LeviPack and catalog.
           $iconSource = "native-mods/bedrock-sodium/icon.png"
           $iconPath = Join-Path $packageDir "icon.png"
@@ -251,7 +258,11 @@ jobs:
           try {
             $iconEntry = $zip.GetEntry("sodium-plus/icon.png")
             $manifestEntry = $zip.GetEntry("sodium-plus/manifest.json")
-            if (!$iconEntry -or !$manifestEntry) { throw "Windows ZIP does not contain its icon and manifest." }
+            $configEntry = $zip.GetEntry("sodium-plus/config/config.toml")
+            $schemaEntry = $zip.GetEntry("sodium-plus/config/config.schema.json")
+            if (!$iconEntry -or !$manifestEntry -or !$configEntry -or !$schemaEntry) {
+              throw "Windows ZIP is missing its icon, manifest or editable config/schema."
+            }
             $reader = [System.IO.StreamReader]::new($manifestEntry.Open())
             try { $packagedManifest = $reader.ReadToEnd() | ConvertFrom-Json }
             finally { $reader.Dispose() }

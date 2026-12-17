@@ -1,0 +1,14 @@
+# Sodium+ LeviLamina Windows client settings. Restart Minecraft after editing.
+# Automatic mode selects safe options from detected PC hardware.
+auto_optimize = true
+hud_ui_manual_override = false
+optimize_hud_ui_state_calls = true
+vsync_manual_override = false
+disable_vsync = false
+frame_limit_manual_override = false
+unlock_renderdragon_fps = true
+hud_enabled = true
+hud_manual_override = false
+hud_show_state_stats = false
+hud_stats_manual_override = false
+hud_refresh_ms = 500
