@@ -281,7 +281,7 @@ LL_TYPE_INSTANCE_HOOK(
         (!std::isfinite(lastTarget) || std::abs(before - lastTarget) > 0.0001f);
     if (!first && !changed) return;
 
-    if (!gFrameLimitRemoved.load(std::memory_order_relaxed) &&
+    if (previousBuilder != builder &&
         std::isfinite(before) && before > 0.0f) {
         gOriginalRenderDragonTarget.store(before, std::memory_order_relaxed);
         gOriginalRenderDragonTargetKnown.store(true, std::memory_order_relaxed);
