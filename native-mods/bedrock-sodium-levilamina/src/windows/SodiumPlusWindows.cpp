@@ -231,6 +231,8 @@ void logLine(const std::wstring& message) {
 
 using SodiumPlusFrameBuilder = mce::framebuilder::FrameBuilder;
 
+void restoreRenderDragonFrameLimit();
+
 LL_TYPE_INSTANCE_HOOK(
     SodiumPlusRendererUpdateHook,
     ll::memory::HookPriority::Normal,
@@ -239,8 +241,13 @@ LL_TYPE_INSTANCE_HOOK(
     void
 ) {
     origin();
-    if (!gRunning.load(std::memory_order_relaxed) ||
-        !gUnlockRenderDragonFps.load(std::memory_order_relaxed)) {
+    if (!gRunning.load(std::memory_order_relaxed)) return;
+    if (!gUnlockRenderDragonFps.load(std::memory_order_relaxed)) {
+        // If a live config reload turns the feature off, restore the renderer's
+        // previous target rather than leaving its pacing state modified.
+        if (gFrameLimitRemoved.load(std::memory_order_relaxed)) {
+            restoreRenderDragonFrameLimit();
+        }
         return;
     }
 
@@ -525,7 +532,6 @@ void reloadConfig() {
         requestedUnlockRenderDragonFps, std::memory_order_relaxed);
     if (previousFrameLimit != requestedUnlockRenderDragonFps) {
         gFramePacingGeneration.fetch_add(1, std::memory_order_relaxed);
-        gFrameLimitRemoved.store(false, std::memory_order_relaxed);
     }
     gSkipPipelineState.store(effectiveSkipPipeline, std::memory_order_relaxed);
     gSkipRootSignature.store(effectiveSkipRoot, std::memory_order_relaxed);
