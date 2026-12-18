@@ -1,0 +1,20 @@
+{
+  "version": 1,
+  "auto_optimize": true,
+  "show_fps": false,
+  "show_gl_stats": false,
+  "hud_refresh_ms": 500,
+  "state_call_culling": true,
+  "disable_vsync": false,
+  "manual_vsync_override": false,
+  "manual_program_cache_override": false,
+  "program_bind_cache": false,
+  "manual_texture_cache_override": false,
+  "texture_bind_cache": false,
+  "manual_buffer_cache_override": false,
+  "buffer_bind_cache": false,
+  "manual_vertex_array_cache_override": false,
+  "vertex_array_bind_cache": false,
+  "manual_framebuffer_cache_override": false,
+  "framebuffer_bind_cache": false
+}
