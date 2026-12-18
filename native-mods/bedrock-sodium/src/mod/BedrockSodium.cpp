@@ -109,7 +109,7 @@ void persistCurrentConfig() {
     if (!gConfigFile) return;
     gConfigFile->value() = configSnapshotFromRuntime();
     if (!gConfigFile->save()) {
-        if (auto *mod = gMod.load(std::memory_order_acquire)) {
+        if (const auto mod = pl::mod::NativeMod::current()) {
             mod->getLogger().warn(
                 "Could not save Sodium+ settings to {}",
                 gConfigFile->configPath().string());
