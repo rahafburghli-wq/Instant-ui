@@ -308,9 +308,9 @@ jobs:
       - name: Publish combined release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v4.0.1
+          tag_name: v4.0.2
           target_commitish: ${{ github.sha }}
-          name: Sodium+ v1 - Android hot-path fix + Windows LeviLamina
+          name: Sodium+ v1 - Android menu rendering fix + Windows LeviLamina
           make_latest: true
           draft: false
           prerelease: false
@@ -323,9 +323,11 @@ jobs:
           body: |
             ## Sodium+ v1 — Android + Windows
 
-            - Android ARM64 LeviLauncher package supports Bedrock 1.26.70 and 1.26.71 using the 1.26.7* manifest prefix.
-            - Windows x64 LeviLamina package is rebuilt for the existing LeviLamina 26.60.x / Bedrock 1.26.60.5 target. Its renderer implementation is unchanged in this release.
-            - Android performance fix: removed the per-texture-bind epoch check from the steady-state GL hot path. The fixed 64-unit cache invalidation now happens only when textures are actually deleted.
-            - No entity culling, chunk-render hooks, or draw-call skipping were added. Bedrock's normal rendering paths remain intact.
+            - Android ARM64 LeviLauncher package supports Bedrock 1.26.70 and 1.26.71.
+            - Android menu-rendering overhead reduction: capability-state caching and the glEnable/glDisable detours are disabled on Android, leaving those calls on the original driver path.
+            - The EGL cache fix distinguishes context/display changes from draw-surface changes, avoiding unnecessary cache invalidation when menus switch surfaces.
+            - Saved Android settings are loaded on startup and retained across menu visits.
+            - Maximum FPS keeps uncapped presentation; manual VSync remains available.
+            - Windows x64 LeviLamina package is rebuilt for the existing LeviLamina 26.60.x / Bedrock 1.26.60.5 target. Its renderer implementation is unchanged.
 
-            The release remains branded Sodium+ v1. LeviMC uses the SemVer tag v4.0.1 and lip.toml version 4.0.1. CI validates build and package metadata; real-device Android FPS and frame-time testing is still needed.
+            CI validates both platform packages and their metadata. Real-device Android FPS, frame-time stability, and Windows in-game behavior still require runtime testing.
