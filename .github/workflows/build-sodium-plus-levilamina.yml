@@ -92,6 +92,8 @@ jobs:
                   "bedrock_sodium/manifest.json",
                   "bedrock_sodium/libbedrock_sodium.so",
                   "bedrock_sodium/icon.png",
+                  "bedrock_sodium/config/config.json",
+                  "bedrock_sodium/config/config.schema.json",
               }, sorted(names)
               manifest = json.loads(archive.read("bedrock_sodium/manifest.json"))
               assert manifest["type"] == "preload-native"
