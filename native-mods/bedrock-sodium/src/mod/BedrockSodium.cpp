@@ -371,18 +371,31 @@ EGLBoolean makeCurrentDetour(EGLDisplay display, EGLSurface draw,
 
     const EGLBoolean result = original(display, draw, read, context);
     if (result == EGL_TRUE) {
-        if (tCurrentEglContext != context || tCurrentDrawSurface != draw ||
-            tCurrentDisplay != display) {
+        const bool contextChanged =
+            tCurrentEglContext != context || tCurrentDisplay != display;
+        const bool surfaceChanged = tCurrentDrawSurface != draw;
+
+        // Program, texture, buffer, VAO, framebuffer and capability state are
+        // owned by the EGL context, not by its draw surface. Switching a
+        // surface while keeping the same context must not flush every cache:
+        // menu/UI transitions can reuse the same context on another surface.
+        if (contextChanged) {
             bumpAllGlCacheEpochs();
             tProgramCache.valid = false;
             tCapabilityStateCache.context = context;
             tCapabilityStateCache.valid.fill(false);
+        }
+
+        // EGL swap intervals are surface-specific even though GL state is
+        // context-specific, so refresh interval tracking on either change.
+        if (contextChanged || surfaceChanged) {
             tHasRequestedSwapInterval = false;
             tAppliedSwapInterval = std::numeric_limits<EGLint>::min();
-            tCurrentEglContext = context;
-            tCurrentDisplay = display;
-            tCurrentDrawSurface = draw;
         }
+
+        tCurrentEglContext = context;
+        tCurrentDisplay = display;
+        tCurrentDrawSurface = draw;
     }
     return result;
 }
