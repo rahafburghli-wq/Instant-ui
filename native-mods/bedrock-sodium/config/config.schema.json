@@ -1,0 +1,122 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Sodium+ Settings",
+  "description": "Persistent Android performance settings shared by LeviLauncher's Configure editor and the in-game Mod Menu.",
+  "type": "object",
+  "properties": {
+    "version": {
+      "title": "Config Version",
+      "description": "Managed by Sodium+; do not change.",
+      "type": "integer",
+      "readOnly": true,
+      "default": 1
+    },
+    "auto_optimize": {
+      "title": "Automatic Optimization",
+      "description": "Scan the device and choose safe performance settings automatically.",
+      "type": "boolean",
+      "default": true
+    },
+    "show_fps": {
+      "title": "Show FPS",
+      "description": "Display the Sodium+ FPS and frame-time overlay.",
+      "type": "boolean",
+      "default": false
+    },
+    "show_gl_stats": {
+      "title": "Show GL Statistics",
+      "description": "Collect and display OpenGL state-call statistics. This adds a small measurement cost.",
+      "type": "boolean",
+      "default": false
+    },
+    "hud_refresh_ms": {
+      "title": "HUD Refresh Interval",
+      "description": "Overlay refresh interval in milliseconds.",
+      "type": "integer",
+      "default": 500,
+      "minimum": 250,
+      "maximum": 2000
+    },
+    "state_call_culling": {
+      "title": "GL State-Call Culling",
+      "description": "Master switch for skipping redundant OpenGL state changes when supported.",
+      "type": "boolean",
+      "default": true
+    },
+    "disable_vsync": {
+      "title": "Disable VSync",
+      "description": "Request an uncapped EGL swap interval. Device drivers may still apply their own frame limit.",
+      "type": "boolean",
+      "default": false
+    },
+    "manual_vsync_override": {
+      "title": "Manual VSync Override",
+      "description": "When false, Automatic Optimization controls VSync. When true, Disable VSync is used.",
+      "type": "boolean",
+      "default": false
+    },
+    "manual_program_cache_override": {
+      "title": "Manual Program Cache Override",
+      "description": "Keep the Program Bind Cache value instead of using the automatic device profile.",
+      "type": "boolean",
+      "default": false
+    },
+    "program_bind_cache": {
+      "title": "Program Bind Cache",
+      "description": "Skip repeated OpenGL program binds when the cache is available and safe.",
+      "type": "boolean",
+      "default": false
+    },
+    "manual_texture_cache_override": {
+      "title": "Manual Texture Cache Override",
+      "description": "Keep the Texture Bind Cache value instead of using the automatic device profile.",
+      "type": "boolean",
+      "default": false
+    },
+    "texture_bind_cache": {
+      "title": "Texture Bind Cache",
+      "description": "Skip repeated OpenGL texture binds when the cache is available and safe.",
+      "type": "boolean",
+      "default": false
+    },
+    "manual_buffer_cache_override": {
+      "title": "Manual Buffer Cache Override",
+      "description": "Keep the Buffer Bind Cache value instead of using the automatic device profile.",
+      "type": "boolean",
+      "default": false
+    },
+    "buffer_bind_cache": {
+      "title": "Buffer Bind Cache",
+      "description": "Skip repeated OpenGL buffer binds when the cache is available and safe.",
+      "type": "boolean",
+      "default": false
+    },
+    "manual_vertex_array_cache_override": {
+      "title": "Manual Vertex Array Cache Override",
+      "description": "Keep the Vertex Array Bind Cache value instead of using the automatic device profile.",
+      "type": "boolean",
+      "default": false
+    },
+    "vertex_array_bind_cache": {
+      "title": "Vertex Array Bind Cache",
+      "description": "Skip repeated OpenGL vertex-array binds when the cache is available and safe.",
+      "type": "boolean",
+      "default": false
+    },
+    "manual_framebuffer_cache_override": {
+      "title": "Manual Framebuffer Cache Override",
+      "description": "Keep the Framebuffer Bind Cache value instead of using the automatic device profile.",
+      "type": "boolean",
+      "default": false
+    },
+    "framebuffer_bind_cache": {
+      "title": "Framebuffer Bind Cache",
+      "description": "Skip repeated OpenGL framebuffer binds when the cache is available and safe.",
+      "type": "boolean",
+      "default": false
+    }
+  },
+  "required": [
+    "version"
+  ]
+}

@@ -8,11 +8,11 @@ This is inspired by the goals of Java Edition Sodium, not a byte-for-byte Java r
 
 Sodium+ scans Android manufacturer/model, SoC/board, total RAM and online CPU cores.
 
-- Maximum FPS tier: at least 5 GiB reported RAM and 8 online cores. Enables uncapped presentation (VSync off) and each GL state cache whose full hook set is ready.
-- Balanced tier: at least 4 GiB RAM and 6 online cores. Enables supported GL state caches but keeps normal VSync pacing.
+- Maximum FPS tier: at least 5 GiB reported RAM and 8 online cores. Enables each GL state cache whose full hook set is ready and keeps uncapped presentation (VSync off) to preserve peak FPS. Users can enable VSync manually if they prefer display-paced rendering.
+- Balanced tier: at least 4 GiB RAM and 6 online cores. Enables supported GL state caches and keeps normal VSync pacing.
 - Conservative / unknown: keeps experimental state caches off and preserves normal VSync pacing.
 
-The thresholds account for Android reporting somewhat less usable memory than the advertised RAM. Your Redmi Note 14 4G 6 GB / 8-core model should fall into Maximum FPS if its system reports the expected RAM and cores; check the detected profile shown in Mod Menu.
+The thresholds account for Android reporting somewhat less usable memory than the advertised RAM. Your Redmi Note 14 4G 6 GB / 8-core model should fall into Maximum FPS if its system reports the expected RAM and cores; check the detected profile shown in Mod Menu. The Maximum FPS tier intentionally keeps VSync off to preserve the higher peak frame rate; monitor device temperature and frame-time stability when testing with demanding background apps.
 
 ## Render-call caches
 
@@ -21,7 +21,7 @@ The thresholds account for Android reporting somewhat less usable memory than th
 - Redundant glBindBuffer calls are cached only for GL_ARRAY_BUFFER; all other buffer targets always pass through unchanged.
 - Redundant glBindVertexArray calls can be skipped with context and deletion invalidation.
 - Redundant glBindFramebuffer calls can be skipped while read and draw framebuffer bindings are tracked independently.
-- Repeated glEnable/glDisable calls can be skipped for selected non-indexed GLES capabilities (cull, depth, stencil and related toggles). Indexed scissor and blend state are intentionally excluded because they have indexed state variants.
+- Android deliberately does not hook glEnable/glDisable: menus issue many capability toggles, and the added detour cost can outweigh the savings from skipping repeats. Capability-state caching is therefore disabled on Android.
 - All state caches are invalidated on context changes and the relevant object deletions. Each cache stays off if its complete hook set does not install.
 - Manual settings can override either cache independently. Disable the texture cache first if textures flicker, appear stale or render incorrectly.
 
@@ -35,7 +35,6 @@ These caches are experimental optimizations of redundant state-setting calls, no
 - Skip redundant GL program binds.
 - Skip redundant GL texture binds.
 - Skip redundant GL array-buffer, vertex-array and framebuffer binds.
-- Skip repeated enable/disable state changes for supported GLES capabilities.
 - Automatic optimization and a reset button to clear manual overrides.
 
 The "Optimize HUD / UI graphics state" switch controls the shared GL caches. On supported Balanced / Maximum FPS profiles they can be enabled automatically. The cache applies globally to the renderer, so it may also reduce redundant state changes in HUD/menu passes, but it is not a selective HUD optimization or entity/widget culling. Arke compatibility forces the caches off.
@@ -48,7 +47,7 @@ Instant UI overrides Bedrock's standard UI transition timing variables and loadi
 
 ## Limits
 
-Sodium+ does not overclock CPU/GPU, change Android's governor, bypass thermal limits, modify Minecraft's internal chunk renderer, add entity culling, or change render distance. Entity culling is not included because this build does not expose a safe Bedrock entity visibility/render-list interface; attempting it through generic GL hooks could incorrectly hide visible entities. VSync-off mode may increase heat, battery drain and tearing. Stop using experimental GL caches if visual glitches or crashes appear.
+Sodium+ does not overclock CPU/GPU, change Android's governor, bypass thermal limits, modify Minecraft's internal chunk renderer, add entity culling, or change render distance. Entity culling is not included because this build does not expose a safe Bedrock entity visibility/render-list interface; attempting it through generic GL hooks could incorrectly hide visible entities. Maximum FPS VSync-off mode may increase heat, battery drain and tearing; users can manually enable VSync when they prefer display-paced rendering. Stop using experimental GL caches if visual glitches or crashes appear.
 
 No fixed memory offsets, server packet hooks, movement edits or gameplay automation are used.
 
@@ -125,3 +124,9 @@ The fake driver costs almost nothing, so these numbers are Sodium+'s own overhea
 Deleting a texture, buffer, vertex array, or framebuffer no longer flushes every GL state cache. Sodium+ maintains a separate object epoch for each cache category so other caches remain hot. For buffer, VAO and framebuffer deletion, membership checks are capped at four names. Larger batches invalidate only the matching cache in constant time rather than linearly scanning a potentially huge world/chunk resource-retirement list; tiny batches preserve unaffected cached bindings. Texture deletion advances its shared object epoch and clears the fixed 64-unit validity table once for the current thread. Other shared-context threads invalidate their own table once when they next observe the new epoch. This keeps the high-frequency bind path free of a per-unit epoch read and branch. The active texture unit and device unit limit are preserved. Epoch changes still invalidate the resource category across threads that share EGL contexts, so deleted names cannot be reused from stale cache state. Program link/delete invalidation is isolated to the program cache. Context changes and settings transitions still invalidate all applicable caches.
 
 Android v1 skips the optional FPS overlay callback when that overlay is disabled. The v1.0.1 Android hot-path fix also removes the per-texture-bind epoch check and performs fixed-size invalidation only when texture deletion actually occurs. These changes reduce avoidable CPU work in Sodium+'s hooks; real-device FPS and frame-time changes still require testing.
+
+## Persistent settings
+
+The ARM64 LeviPack now bundles `config/config.json` and `config/config.schema.json` for LeviLauncher's Configure editor. At runtime, Sodium+ loads its typed config from the mod's config directory, creates the default config if it is missing, and saves each setting change. Settings include automatic optimization, VSync, supported GL caches, and the FPS/GL-statistics overlay.
+
+The in-game Mod Menu remains usable if config loading fails; Sodium+ logs a warning if it cannot load or save the settings file. Changes to automatic optimization are recalculated from detected hardware when the mod starts, while manual overrides are restored from the config.

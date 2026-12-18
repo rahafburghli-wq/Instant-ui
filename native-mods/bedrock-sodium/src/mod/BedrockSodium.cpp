@@ -1,4 +1,5 @@
 #include "mod/BedrockSodium.h"
+#include "mod/SodiumPlusConfig.h"
 #include "optimizer/DeviceProfile.h"
 
 #include <EGL/egl.h>
@@ -14,6 +15,7 @@
 #include <filesystem>
 #include <limits>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <string_view>
 
@@ -45,6 +47,8 @@ using GlDisableFn = void (*)(GLenum);
 constexpr std::string_view ModuleId = "bedrock_sodium.main";
 
 std::atomic<BedrockSodiumMod *> gMod{nullptr};
+std::optional<pl::config::ConfigFile<SodiumPlusConfig>> gConfigFile;
+std::mutex gConfigFileMutex;
 std::atomic<bool> gModuleEnabled{true};
 std::atomic<bool> gShowFps{false};
 std::atomic<bool> gShowGlStats{false};
@@ -78,6 +82,77 @@ std::atomic<std::uint64_t> gProgramCacheEpoch{1};
 // the low 32 bits track texture-object deletion in shared contexts.
 constexpr std::uint64_t kFullTextureCacheEpochStep = (std::uint64_t{1} << 32);
 std::atomic<std::uint64_t> gTextureCacheEpoch{1};
+SodiumPlusConfig configSnapshotFromRuntime() {
+    SodiumPlusConfig config;
+    config.auto_optimize = gAutoOptimize.load(std::memory_order_relaxed);
+    config.show_fps = gShowFps.load(std::memory_order_relaxed);
+    config.show_gl_stats = gShowGlStats.load(std::memory_order_relaxed);
+    config.hud_refresh_ms = std::clamp(gHudRefreshMs.load(std::memory_order_relaxed), 250, 2000);
+    config.state_call_culling = gStateCallCulling.load(std::memory_order_relaxed);
+    config.disable_vsync = gDisableVsync.load(std::memory_order_relaxed);
+    config.manual_vsync_override = gManualVsyncOverride.load(std::memory_order_relaxed);
+    config.manual_program_cache_override = gManualCacheOverride.load(std::memory_order_relaxed);
+    config.program_bind_cache = gProgramBindCache.load(std::memory_order_relaxed);
+    config.manual_texture_cache_override = gManualTextureCacheOverride.load(std::memory_order_relaxed);
+    config.texture_bind_cache = gTextureBindCache.load(std::memory_order_relaxed);
+    config.manual_buffer_cache_override = gManualBufferCacheOverride.load(std::memory_order_relaxed);
+    config.buffer_bind_cache = gBufferBindCache.load(std::memory_order_relaxed);
+    config.manual_vertex_array_cache_override = gManualVertexArrayCacheOverride.load(std::memory_order_relaxed);
+    config.vertex_array_bind_cache = gVertexArrayBindCache.load(std::memory_order_relaxed);
+    config.manual_framebuffer_cache_override = gManualFramebufferCacheOverride.load(std::memory_order_relaxed);
+    config.framebuffer_bind_cache = gFramebufferBindCache.load(std::memory_order_relaxed);
+    return config;
+}
+
+void persistCurrentConfig() {
+    std::lock_guard<std::mutex> lock(gConfigFileMutex);
+    if (!gConfigFile) return;
+    gConfigFile->value() = configSnapshotFromRuntime();
+    if (!gConfigFile->save()) {
+        if (const auto mod = pl::mod::NativeMod::current()) {
+            mod->getLogger().warn(
+                "Could not save Sodium+ settings to {}",
+                gConfigFile->configPath().string());
+        }
+    }
+}
+
+void applyPersistedConfig() {
+    SodiumPlusConfig config;
+    {
+        std::lock_guard<std::mutex> lock(gConfigFileMutex);
+        if (!gConfigFile) return;
+        config = gConfigFile->value();
+    }
+
+    gAutoOptimize.store(config.auto_optimize, std::memory_order_relaxed);
+    gShowFps.store(config.show_fps, std::memory_order_relaxed);
+    gShowGlStats.store(config.show_gl_stats, std::memory_order_relaxed);
+    gHudRefreshMs.store(std::clamp(config.hud_refresh_ms, 250, 2000), std::memory_order_relaxed);
+    gStateCallCulling.store(config.state_call_culling, std::memory_order_relaxed);
+    gDisableVsync.store(config.disable_vsync, std::memory_order_relaxed);
+    gManualVsyncOverride.store(config.manual_vsync_override, std::memory_order_relaxed);
+
+    gManualCacheOverride.store(config.manual_program_cache_override, std::memory_order_relaxed);
+    gManualTextureCacheOverride.store(config.manual_texture_cache_override, std::memory_order_relaxed);
+    gManualBufferCacheOverride.store(config.manual_buffer_cache_override, std::memory_order_relaxed);
+    gManualVertexArrayCacheOverride.store(config.manual_vertex_array_cache_override, std::memory_order_relaxed);
+    gManualFramebufferCacheOverride.store(config.manual_framebuffer_cache_override, std::memory_order_relaxed);
+
+    const bool allowed = config.state_call_culling &&
+        !gArkeDetected.load(std::memory_order_relaxed);
+    gProgramBindCache.store(allowed && config.program_bind_cache &&
+        gProgramBindCacheReady.load(std::memory_order_acquire), std::memory_order_relaxed);
+    gTextureBindCache.store(allowed && config.texture_bind_cache &&
+        gTextureBindCacheReady.load(std::memory_order_acquire), std::memory_order_relaxed);
+    gBufferBindCache.store(allowed && config.buffer_bind_cache &&
+        gBufferBindCacheReady.load(std::memory_order_acquire), std::memory_order_relaxed);
+    gVertexArrayBindCache.store(allowed && config.vertex_array_bind_cache &&
+        gVertexArrayBindCacheReady.load(std::memory_order_acquire), std::memory_order_relaxed);
+    gFramebufferBindCache.store(allowed && config.framebuffer_bind_cache &&
+        gFramebufferBindCacheReady.load(std::memory_order_acquire), std::memory_order_relaxed);
+}
+
 std::atomic<std::uint64_t> gArrayBufferCacheEpoch{1};
 std::atomic<std::uint64_t> gVertexArrayCacheEpoch{1};
 std::atomic<std::uint64_t> gFramebufferCacheEpoch{1};
@@ -296,18 +371,31 @@ EGLBoolean makeCurrentDetour(EGLDisplay display, EGLSurface draw,
 
     const EGLBoolean result = original(display, draw, read, context);
     if (result == EGL_TRUE) {
-        if (tCurrentEglContext != context || tCurrentDrawSurface != draw ||
-            tCurrentDisplay != display) {
+        const bool contextChanged =
+            tCurrentEglContext != context || tCurrentDisplay != display;
+        const bool surfaceChanged = tCurrentDrawSurface != draw;
+
+        // Program, texture, buffer, VAO, framebuffer and capability state are
+        // owned by the EGL context, not by its draw surface. Switching a
+        // surface while keeping the same context must not flush every cache:
+        // menu/UI transitions can reuse the same context on another surface.
+        if (contextChanged) {
             bumpAllGlCacheEpochs();
             tProgramCache.valid = false;
             tCapabilityStateCache.context = context;
             tCapabilityStateCache.valid.fill(false);
+        }
+
+        // EGL swap intervals are surface-specific even though GL state is
+        // context-specific, so refresh interval tracking on either change.
+        if (contextChanged || surfaceChanged) {
             tHasRequestedSwapInterval = false;
             tAppliedSwapInterval = std::numeric_limits<EGLint>::min();
-            tCurrentEglContext = context;
-            tCurrentDisplay = display;
-            tCurrentDrawSurface = draw;
         }
+
+        tCurrentEglContext = context;
+        tCurrentDisplay = display;
+        tCurrentDrawSurface = draw;
     }
     return result;
 }
@@ -816,7 +904,6 @@ void applyAutomaticProfile() {
         const bool performanceCapable = rendererCompatible &&
             (profile.tier == optimizer::Tier::Balanced ||
              profile.tier == optimizer::Tier::High);
-        const bool maximumFps = profile.tier == optimizer::Tier::High;
         if (!gManualCacheOverride.load(std::memory_order_relaxed)) {
             gProgramBindCache.store(performanceCapable && gProgramBindCacheReady.load(std::memory_order_acquire), std::memory_order_relaxed);
         }
@@ -832,7 +919,11 @@ void applyAutomaticProfile() {
         if (!gManualFramebufferCacheOverride.load(std::memory_order_relaxed)) {
             gFramebufferBindCache.store(performanceCapable && gFramebufferBindCacheReady.load(std::memory_order_acquire), std::memory_order_relaxed);
         }
+        const bool maximumFps = profile.tier == optimizer::Tier::High;
         if (!gManualVsyncOverride.load(std::memory_order_relaxed)) {
+            // Preserve the Maximum FPS profile's uncapped presentation.
+            // Users who prefer steadier display pacing can enable VSync
+            // manually; avoid reducing the peak FPS by default.
             gDisableVsync.store(maximumFps, std::memory_order_relaxed);
         }
         gPipelineStateCache.store(performanceCapable &&
@@ -920,6 +1011,7 @@ void onConfigChanged(std::string_view, std::string_view key,
             refreshTrackGlStats();
             refreshSettingsSchema();
         }
+        persistCurrentConfig();
         return;
     } else if (key == "scan_device") {
         applyAutomaticProfile();
@@ -946,11 +1038,13 @@ void onConfigChanged(std::string_view, std::string_view key,
             invalidateGlStateCaches();
             refreshSettingsSchema();
         }
+        persistCurrentConfig();
         return;
     }
     refreshActiveGlCacheMask();
     refreshTrackGlStats();
     refreshSettingsSchema();
+    persistCurrentConfig();
 }
 
 void addInfoNode(pl::modmenu::ConfigSchemaBuilder &schema,
@@ -1175,7 +1269,7 @@ void refreshSettingsSchema() {
     schema.node(std::move(framebufferNode));
 
     addInfoNode(schema, "profile_policy", "automatic", "How the profile works",
-                "Balanced and Maximum FPS profiles enable only supported graphics-state caches. Maximum FPS also disables VSync, which can raise heat and battery use. Arke compatibility mode forces these caches off. Manual cache toggles are also subject to those safety checks.");
+                "Balanced profiles preserve normal VSync pacing. Maximum FPS preserves uncapped presentation to protect peak FPS; users can manually enable VSync if they prefer it, at the cost of a possible FPS cap. Arke compatibility mode forces these caches off. Manual cache toggles are also subject to those safety checks.");
 
     pl::modmenu::setConfigSchemaJson(ModuleId, schema.toJson());
 }
@@ -1192,6 +1286,16 @@ BedrockSodiumMod::BedrockSodiumMod()
 
 bool BedrockSodiumMod::load() {
     mSelf.getLogger().info("Sodium+ v1 loaded for Android ARM64 / Minecraft 1.26.70 and 1.26.71");
+    {
+        std::lock_guard<std::mutex> lock(detail::gConfigFileMutex);
+        detail::gConfigFile.emplace();
+        if (!detail::gConfigFile->load()) {
+            mSelf.getLogger().warn("Could not load or create the editable Sodium+ config.json; in-game settings remain available.");
+            detail::gConfigFile.reset();
+        } else {
+            mSelf.getLogger().info("Editable Sodium+ config: {}", detail::gConfigFile->configPath().string());
+        }
+    }
     return true;
 }
 
@@ -1225,6 +1329,7 @@ bool BedrockSodiumMod::enable() {
     }
 
     const bool hooksReady = installHooks();
+    detail::applyPersistedConfig();
     detail::applyAutomaticProfile();
     if (!hooksReady) {
         mSelf.getLogger().warn("EGL swap hook unavailable; FPS HUD and frame sampling will be unavailable");
@@ -1396,12 +1501,10 @@ bool BedrockSodiumMod::installHooks() {
             deleteFramebuffers, reinterpret_cast<void *>(&detail::deleteFramebuffersDetour),
             &detail::gOriginalDeleteFramebuffers);
     }
-    void *enable = detail::findSymbol(mGlesLibrary, mGlesFallbackLibrary, "glEnable");
-    if (enable) mEnableHook = pl::memory::HookHandle(enable,
-        reinterpret_cast<void *>(&detail::enableDetour), &detail::gOriginalEnable);
-    void *disable = detail::findSymbol(mGlesLibrary, mGlesFallbackLibrary, "glDisable");
-    if (disable) mDisableHook = pl::memory::HookHandle(disable,
-        reinterpret_cast<void *>(&detail::disableDetour), &detail::gOriginalDisable);
+    // Deliberately leave glEnable/glDisable unhooked on Android. UI/menu
+    // screens issue many capability toggles; routing every one through a
+    // detour can cost more CPU than the redundant-call cache saves. Other
+    // renderer-state caches stay enabled when their complete hook sets exist.
     const bool contextHooksReady = mMakeCurrentHook.installed() && mDestroyContextHook.installed();
     const bool programCacheHooksReady = contextHooksReady && mUseProgramHook.installed() &&
         mDeleteProgramHook.installed() && mLinkProgramHook.installed();
@@ -1418,8 +1521,8 @@ bool BedrockSodiumMod::installHooks() {
     detail::gBufferBindCacheReady.store(bufferCacheHooksReady, std::memory_order_release);
     detail::gVertexArrayBindCacheReady.store(vertexArrayCacheHooksReady, std::memory_order_release);
     detail::gFramebufferBindCacheReady.store(framebufferCacheHooksReady, std::memory_order_release);
-    detail::gPipelineStateCacheReady.store(contextHooksReady && mEnableHook.installed() &&
-        mDisableHook.installed(), std::memory_order_release);
+    detail::gPipelineStateCache.store(false, std::memory_order_relaxed);
+    detail::gPipelineStateCacheReady.store(false, std::memory_order_release);
     detail::refreshActiveGlCacheMask();
     if (!programCacheHooksReady) mSelf.getLogger().warn("Program-bind cache unavailable: required hooks did not all install");
     if (!textureCacheHooksReady) mSelf.getLogger().warn("Texture-bind cache unavailable: required hooks did not all install");
