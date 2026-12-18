@@ -45,6 +45,10 @@ add_library(bedrock_sodium SHARED
 target_include_directories(bedrock_sodium PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/src"
     "${PRELOADER_ANDROID_ROOT}/include"
+    # Config.hpp is header-only and includes these preloader FetchContent dependencies.
+    "${CMAKE_BINARY_DIR}/_deps/boost_pfr-src/include"
+    "${CMAKE_BINARY_DIR}/_deps/magic_enum-src/include"
+    "${CMAKE_BINARY_DIR}/_deps/nlohmann_json-src/include"
 )
 
 target_compile_options(bedrock_sodium PRIVATE
@@ -95,6 +99,9 @@ add_custom_target(levi_package
     COMMAND "${CMAKE_COMMAND}" -E copy "$<TARGET_FILE:bedrock_sodium>" "${LEVI_PACKAGE_MOD_DIR}/libbedrock_sodium.so"
     COMMAND "${CMAKE_COMMAND}" -E copy "${CMAKE_CURRENT_BINARY_DIR}/manifest.json" "${LEVI_PACKAGE_MOD_DIR}/manifest.json"
     COMMAND "${CMAKE_COMMAND}" -E copy "${CMAKE_CURRENT_SOURCE_DIR}/icon.png" "${LEVI_PACKAGE_MOD_DIR}/icon.png"
+    COMMAND "${CMAKE_COMMAND}" -E make_directory "${LEVI_PACKAGE_MOD_DIR}/config"
+    COMMAND "${CMAKE_COMMAND}" -E copy "${CMAKE_CURRENT_SOURCE_DIR}/config/config.json" "${LEVI_PACKAGE_MOD_DIR}/config/config.json"
+    COMMAND "${CMAKE_COMMAND}" -E copy "${CMAKE_CURRENT_SOURCE_DIR}/config/config.schema.json" "${LEVI_PACKAGE_MOD_DIR}/config/config.schema.json"
     COMMAND "${CMAKE_COMMAND}" -E chdir "${LEVI_PACKAGE_ROOT}" "${CMAKE_COMMAND}" -E tar "cf" "${LEVI_PACKAGE_FILE}" --format=zip "${MOD_ID}"
     DEPENDS bedrock_sodium
     COMMENT "Packaging Bedrock Sodium for LeviLauncher"
