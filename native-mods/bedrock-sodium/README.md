@@ -8,11 +8,11 @@ This is inspired by the goals of Java Edition Sodium, not a byte-for-byte Java r
 
 Sodium+ scans Android manufacturer/model, SoC/board, total RAM and online CPU cores.
 
-- Maximum FPS tier: at least 5 GiB reported RAM and 8 online cores. Enables each GL state cache whose full hook set is ready, but preserves normal VSync pacing by default on mobile. Disable VSync manually only when you specifically want uncapped rendering; this can increase heat, battery use and frame-time variance.
+- Maximum FPS tier: at least 5 GiB reported RAM and 8 online cores. Enables each GL state cache whose full hook set is ready and keeps uncapped presentation (VSync off) to preserve peak FPS. Users can enable VSync manually if they prefer display-paced rendering.
 - Balanced tier: at least 4 GiB RAM and 6 online cores. Enables supported GL state caches and keeps normal VSync pacing.
 - Conservative / unknown: keeps experimental state caches off and preserves normal VSync pacing.
 
-The thresholds account for Android reporting somewhat less usable memory than the advertised RAM. Your Redmi Note 14 4G 6 GB / 8-core model should fall into Maximum FPS if its system reports the expected RAM and cores; check the detected profile shown in Mod Menu. The profile tier no longer automatically disables VSync, to avoid driving the GPU harder than the phone's display can present.
+The thresholds account for Android reporting somewhat less usable memory than the advertised RAM. Your Redmi Note 14 4G 6 GB / 8-core model should fall into Maximum FPS if its system reports the expected RAM and cores; check the detected profile shown in Mod Menu. The Maximum FPS tier intentionally keeps VSync off to preserve the higher peak frame rate; monitor device temperature and frame-time stability when testing with demanding background apps.
 
 ## Render-call caches
 
@@ -48,7 +48,7 @@ Instant UI overrides Bedrock's standard UI transition timing variables and loadi
 
 ## Limits
 
-Sodium+ does not overclock CPU/GPU, change Android's governor, bypass thermal limits, modify Minecraft's internal chunk renderer, add entity culling, or change render distance. Entity culling is not included because this build does not expose a safe Bedrock entity visibility/render-list interface; attempting it through generic GL hooks could incorrectly hide visible entities. Manually enabled VSync-off mode may increase heat, battery drain and tearing. Stop using experimental GL caches if visual glitches or crashes appear.
+Sodium+ does not overclock CPU/GPU, change Android's governor, bypass thermal limits, modify Minecraft's internal chunk renderer, add entity culling, or change render distance. Entity culling is not included because this build does not expose a safe Bedrock entity visibility/render-list interface; attempting it through generic GL hooks could incorrectly hide visible entities. Maximum FPS VSync-off mode may increase heat, battery drain and tearing; users can manually enable VSync when they prefer display-paced rendering. Stop using experimental GL caches if visual glitches or crashes appear.
 
 No fixed memory offsets, server packet hooks, movement edits or gameplay automation are used.
 
