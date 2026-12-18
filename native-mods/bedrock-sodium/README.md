@@ -21,7 +21,7 @@ The thresholds account for Android reporting somewhat less usable memory than th
 - Redundant glBindBuffer calls are cached only for GL_ARRAY_BUFFER; all other buffer targets always pass through unchanged.
 - Redundant glBindVertexArray calls can be skipped with context and deletion invalidation.
 - Redundant glBindFramebuffer calls can be skipped while read and draw framebuffer bindings are tracked independently.
-- Repeated glEnable/glDisable calls can be skipped for selected non-indexed GLES capabilities (cull, depth, stencil and related toggles). Indexed scissor and blend state are intentionally excluded because they have indexed state variants.
+- Android deliberately does not hook glEnable/glDisable: menus issue many capability toggles, and the added detour cost can outweigh the savings from skipping repeats. Capability-state caching is therefore disabled on Android.
 - All state caches are invalidated on context changes and the relevant object deletions. Each cache stays off if its complete hook set does not install.
 - Manual settings can override either cache independently. Disable the texture cache first if textures flicker, appear stale or render incorrectly.
 
@@ -35,7 +35,6 @@ These caches are experimental optimizations of redundant state-setting calls, no
 - Skip redundant GL program binds.
 - Skip redundant GL texture binds.
 - Skip redundant GL array-buffer, vertex-array and framebuffer binds.
-- Skip repeated enable/disable state changes for supported GLES capabilities.
 - Automatic optimization and a reset button to clear manual overrides.
 
 The "Optimize HUD / UI graphics state" switch controls the shared GL caches. On supported Balanced / Maximum FPS profiles they can be enabled automatically. The cache applies globally to the renderer, so it may also reduce redundant state changes in HUD/menu passes, but it is not a selective HUD optimization or entity/widget culling. Arke compatibility forces the caches off.
