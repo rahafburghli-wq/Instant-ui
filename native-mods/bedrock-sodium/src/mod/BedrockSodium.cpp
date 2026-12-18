@@ -904,7 +904,6 @@ void applyAutomaticProfile() {
         const bool performanceCapable = rendererCompatible &&
             (profile.tier == optimizer::Tier::Balanced ||
              profile.tier == optimizer::Tier::High);
-        const bool maximumFps = profile.tier == optimizer::Tier::High;
         if (!gManualCacheOverride.load(std::memory_order_relaxed)) {
             gProgramBindCache.store(performanceCapable && gProgramBindCacheReady.load(std::memory_order_acquire), std::memory_order_relaxed);
         }
@@ -921,7 +920,11 @@ void applyAutomaticProfile() {
             gFramebufferBindCache.store(performanceCapable && gFramebufferBindCacheReady.load(std::memory_order_acquire), std::memory_order_relaxed);
         }
         if (!gManualVsyncOverride.load(std::memory_order_relaxed)) {
-            gDisableVsync.store(maximumFps, std::memory_order_relaxed);
+            // Keep normal display pacing by default on mobile. Running
+            // uncapped above the panel refresh rate can waste GPU power and
+            // cause heat-related frame-time swings, especially with other
+            // GPU-heavy apps active. Users can still disable VSync manually.
+            gDisableVsync.store(false, std::memory_order_relaxed);
         }
         gPipelineStateCache.store(performanceCapable &&
             gPipelineStateCacheReady.load(std::memory_order_acquire),
@@ -1266,7 +1269,7 @@ void refreshSettingsSchema() {
     schema.node(std::move(framebufferNode));
 
     addInfoNode(schema, "profile_policy", "automatic", "How the profile works",
-                "Balanced and Maximum FPS profiles enable only supported graphics-state caches. Maximum FPS also disables VSync, which can raise heat and battery use. Arke compatibility mode forces these caches off. Manual cache toggles are also subject to those safety checks.");
+                "Balanced and Maximum FPS profiles enable only supported graphics-state caches while preserving normal VSync pacing by default. Disable VSync manually only when you specifically want uncapped rendering; it can increase heat, battery use and frame-time variance. Arke compatibility mode forces these caches off. Manual cache toggles are also subject to those safety checks.");
 
     pl::modmenu::setConfigSchemaJson(ModuleId, schema.toJson());
 }
