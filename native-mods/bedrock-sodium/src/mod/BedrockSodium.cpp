@@ -919,12 +919,12 @@ void applyAutomaticProfile() {
         if (!gManualFramebufferCacheOverride.load(std::memory_order_relaxed)) {
             gFramebufferBindCache.store(performanceCapable && gFramebufferBindCacheReady.load(std::memory_order_acquire), std::memory_order_relaxed);
         }
+        const bool maximumFps = profile.tier == optimizer::Tier::High;
         if (!gManualVsyncOverride.load(std::memory_order_relaxed)) {
-            // Keep normal display pacing by default on mobile. Running
-            // uncapped above the panel refresh rate can waste GPU power and
-            // cause heat-related frame-time swings, especially with other
-            // GPU-heavy apps active. Users can still disable VSync manually.
-            gDisableVsync.store(false, std::memory_order_relaxed);
+            // Preserve the Maximum FPS profile's uncapped presentation.
+            // Users who prefer steadier display pacing can enable VSync
+            // manually; avoid reducing the peak FPS by default.
+            gDisableVsync.store(maximumFps, std::memory_order_relaxed);
         }
         gPipelineStateCache.store(performanceCapable &&
             gPipelineStateCacheReady.load(std::memory_order_acquire),
@@ -1269,7 +1269,7 @@ void refreshSettingsSchema() {
     schema.node(std::move(framebufferNode));
 
     addInfoNode(schema, "profile_policy", "automatic", "How the profile works",
-                "Balanced and Maximum FPS profiles enable only supported graphics-state caches while preserving normal VSync pacing by default. Disable VSync manually only when you specifically want uncapped rendering; it can increase heat, battery use and frame-time variance. Arke compatibility mode forces these caches off. Manual cache toggles are also subject to those safety checks.");
+                "Balanced profiles preserve normal VSync pacing. Maximum FPS preserves uncapped presentation to protect peak FPS; users can manually enable VSync if they prefer it, at the cost of a possible FPS cap. Arke compatibility mode forces these caches off. Manual cache toggles are also subject to those safety checks.");
 
     pl::modmenu::setConfigSchemaJson(ModuleId, schema.toJson());
 }
