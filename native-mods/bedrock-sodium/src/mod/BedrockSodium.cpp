@@ -1501,12 +1501,10 @@ bool BedrockSodiumMod::installHooks() {
             deleteFramebuffers, reinterpret_cast<void *>(&detail::deleteFramebuffersDetour),
             &detail::gOriginalDeleteFramebuffers);
     }
-    void *enable = detail::findSymbol(mGlesLibrary, mGlesFallbackLibrary, "glEnable");
-    if (enable) mEnableHook = pl::memory::HookHandle(enable,
-        reinterpret_cast<void *>(&detail::enableDetour), &detail::gOriginalEnable);
-    void *disable = detail::findSymbol(mGlesLibrary, mGlesFallbackLibrary, "glDisable");
-    if (disable) mDisableHook = pl::memory::HookHandle(disable,
-        reinterpret_cast<void *>(&detail::disableDetour), &detail::gOriginalDisable);
+    // Deliberately leave glEnable/glDisable unhooked on Android. UI/menu
+    // screens issue many capability toggles; routing every one through a
+    // detour can cost more CPU than the redundant-call cache saves. Other
+    // renderer-state caches stay enabled when their complete hook sets exist.
     const bool contextHooksReady = mMakeCurrentHook.installed() && mDestroyContextHook.installed();
     const bool programCacheHooksReady = contextHooksReady && mUseProgramHook.installed() &&
         mDeleteProgramHook.installed() && mLinkProgramHook.installed();
@@ -1523,8 +1521,8 @@ bool BedrockSodiumMod::installHooks() {
     detail::gBufferBindCacheReady.store(bufferCacheHooksReady, std::memory_order_release);
     detail::gVertexArrayBindCacheReady.store(vertexArrayCacheHooksReady, std::memory_order_release);
     detail::gFramebufferBindCacheReady.store(framebufferCacheHooksReady, std::memory_order_release);
-    detail::gPipelineStateCacheReady.store(contextHooksReady && mEnableHook.installed() &&
-        mDisableHook.installed(), std::memory_order_release);
+    detail::gPipelineStateCache.store(false, std::memory_order_relaxed);
+    detail::gPipelineStateCacheReady.store(false, std::memory_order_release);
     detail::refreshActiveGlCacheMask();
     if (!programCacheHooksReady) mSelf.getLogger().warn("Program-bind cache unavailable: required hooks did not all install");
     if (!textureCacheHooksReady) mSelf.getLogger().warn("Texture-bind cache unavailable: required hooks did not all install");
