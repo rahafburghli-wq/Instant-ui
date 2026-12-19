@@ -125,27 +125,30 @@ void applyPersistedConfig() {
         config = gConfigFile->value();
     }
 
-    gAutoOptimize.store(config.auto_optimize, std::memory_order_relaxed);
+    // Maximum supported optimizations are always requested in this build.
+    // The runtime mask below still prevents unsupported or incompatible hooks.
+    gAutoOptimize.store(true, std::memory_order_relaxed);
     gShowFps.store(config.show_fps, std::memory_order_relaxed);
     gShowGlStats.store(config.show_gl_stats, std::memory_order_relaxed);
     gHudRefreshMs.store(std::clamp(config.hud_refresh_ms, 250, 2000), std::memory_order_relaxed);
-    gStateCallCulling.store(config.state_call_culling, std::memory_order_relaxed);
+    gStateCallCulling.store(true, std::memory_order_relaxed);
     gDisableVsync.store(config.disable_vsync, std::memory_order_relaxed);
     gManualVsyncOverride.store(config.manual_vsync_override, std::memory_order_relaxed);
 
-    gManualCacheOverride.store(config.manual_program_cache_override, std::memory_order_relaxed);
-    gManualTextureCacheOverride.store(config.manual_texture_cache_override, std::memory_order_relaxed);
-    gManualBufferCacheOverride.store(config.manual_buffer_cache_override, std::memory_order_relaxed);
-    gManualVertexArrayCacheOverride.store(config.manual_vertex_array_cache_override, std::memory_order_relaxed);
-    gManualFramebufferCacheOverride.store(config.manual_framebuffer_cache_override, std::memory_order_relaxed);
+    // Retire old manual overrides: all supported skip preferences now remain ON.
+    gManualCacheOverride.store(false, std::memory_order_relaxed);
+    gManualTextureCacheOverride.store(false, std::memory_order_relaxed);
+    gManualBufferCacheOverride.store(false, std::memory_order_relaxed);
+    gManualVertexArrayCacheOverride.store(false, std::memory_order_relaxed);
+    gManualFramebufferCacheOverride.store(false, std::memory_order_relaxed);
 
-    // Restore requested values verbatim. refreshActiveGlCacheMask() separately
-    // checks hook readiness and renderer compatibility before activating them.
-    gProgramBindCache.store(config.program_bind_cache, std::memory_order_relaxed);
-    gTextureBindCache.store(config.texture_bind_cache, std::memory_order_relaxed);
-    gBufferBindCache.store(config.buffer_bind_cache, std::memory_order_relaxed);
-    gVertexArrayBindCache.store(config.vertex_array_bind_cache, std::memory_order_relaxed);
-    gFramebufferBindCache.store(config.framebuffer_bind_cache, std::memory_order_relaxed);
+    // Requested ON state is independent from actual runtime activation.
+    // refreshActiveGlCacheMask() gates every cache on full hooks and Arke.
+    gProgramBindCache.store(true, std::memory_order_relaxed);
+    gTextureBindCache.store(true, std::memory_order_relaxed);
+    gBufferBindCache.store(true, std::memory_order_relaxed);
+    gVertexArrayBindCache.store(true, std::memory_order_relaxed);
+    gFramebufferBindCache.store(true, std::memory_order_relaxed);
 }
 
 std::atomic<std::uint64_t> gArrayBufferCacheEpoch{1};
@@ -905,29 +908,15 @@ void applyAutomaticProfile() {
     }
 
     if (gAutoOptimize.load(std::memory_order_relaxed)) {
-        const bool rendererCompatible =
-            !gArkeDetected.load(std::memory_order_relaxed) &&
-            gStateCallCulling.load(std::memory_order_relaxed);
-        const bool performanceCapable = rendererCompatible &&
-            (profile.tier == optimizer::Tier::Balanced ||
-             profile.tier == optimizer::Tier::High);
-        // These values represent the automatic profile's requested choices.
-        // Hook readiness is checked later when building the active GL cache mask.
-        if (!gManualCacheOverride.load(std::memory_order_relaxed)) {
-            gProgramBindCache.store(performanceCapable, std::memory_order_relaxed);
-        }
-        if (!gManualTextureCacheOverride.load(std::memory_order_relaxed)) {
-            gTextureBindCache.store(performanceCapable, std::memory_order_relaxed);
-        }
-        if (!gManualBufferCacheOverride.load(std::memory_order_relaxed)) {
-            gBufferBindCache.store(performanceCapable, std::memory_order_relaxed);
-        }
-        if (!gManualVertexArrayCacheOverride.load(std::memory_order_relaxed)) {
-            gVertexArrayBindCache.store(performanceCapable, std::memory_order_relaxed);
-        }
-        if (!gManualFramebufferCacheOverride.load(std::memory_order_relaxed)) {
-            gFramebufferBindCache.store(performanceCapable, std::memory_order_relaxed);
-        }
+        // Request every implemented GL skip on every device tier. Actual
+        // activation is separately guarded by complete hook readiness and
+        // the Arke renderer-compatibility check in refreshActiveGlCacheMask().
+        gStateCallCulling.store(true, std::memory_order_relaxed);
+        gProgramBindCache.store(true, std::memory_order_relaxed);
+        gTextureBindCache.store(true, std::memory_order_relaxed);
+        gBufferBindCache.store(true, std::memory_order_relaxed);
+        gVertexArrayBindCache.store(true, std::memory_order_relaxed);
+        gFramebufferBindCache.store(true, std::memory_order_relaxed);
         const bool maximumFps = profile.tier == optimizer::Tier::High;
         if (!gManualVsyncOverride.load(std::memory_order_relaxed)) {
             // Preserve the Maximum FPS profile's uncapped presentation.
@@ -935,9 +924,9 @@ void applyAutomaticProfile() {
             // manually; avoid reducing the peak FPS by default.
             gDisableVsync.store(maximumFps, std::memory_order_relaxed);
         }
-        gPipelineStateCache.store(performanceCapable &&
-            gPipelineStateCacheReady.load(std::memory_order_acquire),
-            std::memory_order_relaxed);
+        // Pipeline-state caching is deliberately unavailable in the Android
+        // GLES build; leave it disabled rather than forcing an unsupported path.
+        gPipelineStateCache.store(false, std::memory_order_relaxed);
     }
 
     refreshActiveGlCacheMask();
@@ -963,52 +952,42 @@ void onConfigChanged(std::string_view, std::string_view key,
             // Ignore malformed UI values and keep the last valid interval.
         }
     } else if (key == "state_call_culling") {
-        gStateCallCulling.store(enabled, std::memory_order_relaxed);
-        gManualCacheOverride.store(true, std::memory_order_relaxed);
-        gManualTextureCacheOverride.store(true, std::memory_order_relaxed);
-        gManualBufferCacheOverride.store(true, std::memory_order_relaxed);
-        gManualVertexArrayCacheOverride.store(true, std::memory_order_relaxed);
-        gManualFramebufferCacheOverride.store(true, std::memory_order_relaxed);
-        // This is a master safety switch, not a destructive reset of the
-        // individual cache preferences. Turning it back on restores the
-        // user's selected skips; refreshActiveGlCacheMask() keeps unsafe or
-        // unavailable hooks inactive while the master switch is off.
-        const bool allowed = enabled &&
-            !gArkeDetected.load(std::memory_order_relaxed);
-        gPipelineStateCache.store(allowed && gPipelineStateCacheReady.load(std::memory_order_acquire),
-                                  std::memory_order_relaxed);
+        // Always-on master preference. Unsupported hooks remain inactive in
+        // refreshActiveGlCacheMask(); disabling this switch is intentionally ignored.
+        gStateCallCulling.store(true, std::memory_order_relaxed);
+        gPipelineStateCache.store(false, std::memory_order_relaxed);
         invalidateGlStateCaches();
     } else if (key == "disable_vsync") {
         gManualVsyncOverride.store(true, std::memory_order_relaxed);
         gDisableVsync.store(enabled, std::memory_order_relaxed);
     } else if (key == "program_bind_cache") {
-        gManualCacheOverride.store(true, std::memory_order_relaxed);
-        gProgramBindCache.store(enabled, std::memory_order_relaxed);
+        // This implemented skip preference is locked ON; runtime safety gates
+        // still decide whether the corresponding hook may execute.
+        gProgramBindCache.store(true, std::memory_order_relaxed);
         invalidateGlStateCaches();
     } else if (key == "texture_bind_cache") {
-        gManualTextureCacheOverride.store(true, std::memory_order_relaxed);
-        gTextureBindCache.store(enabled, std::memory_order_relaxed);
+        // This implemented skip preference is locked ON; runtime safety gates
+        // still decide whether the corresponding hook may execute.
+        gTextureBindCache.store(true, std::memory_order_relaxed);
         invalidateGlStateCaches();
     } else if (key == "buffer_bind_cache") {
-        gManualBufferCacheOverride.store(true, std::memory_order_relaxed);
-        gBufferBindCache.store(enabled, std::memory_order_relaxed);
+        // This implemented skip preference is locked ON; runtime safety gates
+        // still decide whether the corresponding hook may execute.
+        gBufferBindCache.store(true, std::memory_order_relaxed);
         invalidateGlStateCaches();
     } else if (key == "vertex_array_bind_cache") {
-        gManualVertexArrayCacheOverride.store(true, std::memory_order_relaxed);
-        gVertexArrayBindCache.store(enabled, std::memory_order_relaxed);
+        // This implemented skip preference is locked ON; runtime safety gates
+        // still decide whether the corresponding hook may execute.
+        gVertexArrayBindCache.store(true, std::memory_order_relaxed);
         invalidateGlStateCaches();
     } else if (key == "framebuffer_bind_cache") {
-        gManualFramebufferCacheOverride.store(true, std::memory_order_relaxed);
-        gFramebufferBindCache.store(enabled, std::memory_order_relaxed);
+        // This implemented skip preference is locked ON; runtime safety gates
+        // still decide whether the corresponding hook may execute.
+        gFramebufferBindCache.store(true, std::memory_order_relaxed);
         invalidateGlStateCaches();
     } else if (key == "auto_optimize") {
-        gAutoOptimize.store(enabled, std::memory_order_relaxed);
-        if (enabled) applyAutomaticProfile();
-        else {
-            refreshActiveGlCacheMask();
-            refreshTrackGlStats();
-            refreshSettingsSchema();
-        }
+        gAutoOptimize.store(true, std::memory_order_relaxed);
+        applyAutomaticProfile();
         persistCurrentConfig();
         return;
     } else if (key == "scan_device") {
@@ -1021,16 +1000,17 @@ void onConfigChanged(std::string_view, std::string_view key,
         gManualBufferCacheOverride.store(false, std::memory_order_relaxed);
         gManualVertexArrayCacheOverride.store(false, std::memory_order_relaxed);
         gManualFramebufferCacheOverride.store(false, std::memory_order_relaxed);
+        gAutoOptimize.store(true, std::memory_order_relaxed);
         gStateCallCulling.store(true, std::memory_order_relaxed);
         if (gAutoOptimize.load(std::memory_order_relaxed)) {
             applyAutomaticProfile();
         } else {
             gDisableVsync.store(false, std::memory_order_relaxed);
-            gProgramBindCache.store(false, std::memory_order_relaxed);
-            gTextureBindCache.store(false, std::memory_order_relaxed);
-            gBufferBindCache.store(false, std::memory_order_relaxed);
-            gVertexArrayBindCache.store(false, std::memory_order_relaxed);
-            gFramebufferBindCache.store(false, std::memory_order_relaxed);
+            gProgramBindCache.store(true, std::memory_order_relaxed);
+            gTextureBindCache.store(true, std::memory_order_relaxed);
+            gBufferBindCache.store(true, std::memory_order_relaxed);
+            gVertexArrayBindCache.store(true, std::memory_order_relaxed);
+            gFramebufferBindCache.store(true, std::memory_order_relaxed);
             gPipelineStateCache.store(false, std::memory_order_relaxed);
             refreshActiveGlCacheMask();
             invalidateGlStateCaches();
@@ -1079,8 +1059,8 @@ void refreshSettingsSchema() {
     autoNode.id = "auto_optimize";
     autoNode.key = "auto_optimize";
     autoNode.category = "automatic";
-    autoNode.title = "Automatic optimization";
-    autoNode.description = "Scan device capabilities and apply the recommended Sodium+ profile.";
+    autoNode.title = "Always-on optimization";
+    autoNode.description = "Keep all implemented skip preferences ON. Sodium+ still checks hook availability and renderer compatibility before running them.";
     autoNode.type = pl::modmenu::ConfigControlTypeV2::Toggle;
     autoNode.defaultValue = "true";
     autoNode.currentValue = gAutoOptimize.load(std::memory_order_relaxed) ? "true" : "false";
@@ -1104,8 +1084,8 @@ void refreshSettingsSchema() {
     resetButton.id = "reset_manual_overrides";
     resetButton.key = "reset_manual_overrides";
     resetButton.category = "automatic";
-    resetButton.title = "Reset manual overrides";
-    resetButton.description = "Return VSync and GL program caching to automatic control.";
+    resetButton.title = "Reset VSync override";
+    resetButton.description = "Return VSync to device-profile control. The supported GL skip preferences stay locked ON.";
     resetButton.type = pl::modmenu::ConfigControlTypeV2::Button;
     resetButton.actionValue = "reset";
     schema.node(std::move(resetButton));
@@ -1183,7 +1163,7 @@ void refreshSettingsSchema() {
     stateCullNode.key = "state_call_culling";
     stateCullNode.category = "hud";
     stateCullNode.title = "Optimize HUD / UI graphics state";
-    stateCullNode.description = "Skips redundant program, texture, array-buffer, vertex-array and framebuffer state changes across the renderer. This can also reduce setup overhead during HUD/menu draws; it does not skip draw calls, widgets or entity rendering.";
+    stateCullNode.description = "Always ON. Requests all five implemented GL state skips across the renderer; each one only runs when its full hook set is ready and Arke is not detected.";
     stateCullNode.type = pl::modmenu::ConfigControlTypeV2::Toggle;
     stateCullNode.defaultValue = "true";
     stateCullNode.currentValue = gStateCallCulling.load(std::memory_order_relaxed) ? "true" : "false";
@@ -1191,7 +1171,7 @@ void refreshSettingsSchema() {
     schema.node(std::move(stateCullNode));
 
     addInfoNode(schema, "hud_ui_optimization_scope", "hud", "HUD / UI optimization scope",
-                "This uses shared renderer-state caches, not a HUD-only hook. HUD and menu passes can benefit when they repeat the same GL states, but vanilla widget redraw frequency and draw count are unchanged. Automatic profiles enable supported caches on Balanced / Maximum FPS devices; Arke forces them off.");
+                "Always-on preferences request all five implemented GL state skips on every device tier. HUD/menu passes may benefit when they repeat states. Actual activation still requires complete hooks; Arke keeps the GL caches inactive for shader compatibility. This does not reduce widget redraws or draw counts.");
 
     addInfoNode(schema, "pipeline_state_cache_scope", "graphics",
                 "Additional graphics-state caching",
@@ -1202,8 +1182,8 @@ void refreshSettingsSchema() {
 
     addInfoNode(schema, "shader_compatibility", "graphics", "Shader-mod compatibility",
                 gArkeDetected.load(std::memory_order_relaxed)
-                    ? "Arke detected in the mods folder. Redundant GL state-call caches are kept inactive to avoid interfering with its shader renderer."
-                    : "When Arke is present in the mods folder, redundant GL state-call caches are automatically kept inactive.");
+                    ? "Arke detected: all five skip preferences remain ON, but their OpenGL ES hooks are kept inactive to protect Arke's shader renderer. Vulkan rendering uses a different API; these GL skips do not optimize Vulkan."
+                    : "If Arke is installed, Sodium+ keeps its OpenGL ES state caches inactive for shader compatibility. The five preferences remain ON; Vulkan rendering needs a separate Vulkan-specific optimization path.");
 
     const auto availability = [](bool ready) {
         return ready ? "available" : "unavailable";
@@ -1214,7 +1194,7 @@ void refreshSettingsSchema() {
         " | Buffer: " + availability(gBufferBindCacheReady.load(std::memory_order_acquire)) +
         " | Vertex array: " + availability(gVertexArrayBindCacheReady.load(std::memory_order_acquire)) +
         " | Framebuffer: " + availability(gFramebufferBindCacheReady.load(std::memory_order_acquire)) +
-        ". Selected skip toggles are saved separately; a skip runs only when its complete hook set is available, GL State-Call Culling is on, and Arke is not detected.";
+        ". All five supported skip preferences are locked ON. A skip runs only when its complete hook set is available, GL State-Call Culling is on, and Arke is not detected.";
     addInfoNode(schema, "cache_hook_availability", "graphics", "Cache hook availability",
                 cacheHookStatus);
 
@@ -1223,9 +1203,9 @@ void refreshSettingsSchema() {
     cacheNode.key = "program_bind_cache";
     cacheNode.category = "graphics";
     cacheNode.title = "Skip redundant GL program binds";
-    cacheNode.description = "Saved preference. Skips duplicate glUseProgram calls only when the complete program hook set is available and GL State-Call Culling is enabled.";
+    cacheNode.description = "Always ON preference. Skips duplicate glUseProgram calls only when the complete program hook set is available and Arke is not detected.";
     cacheNode.type = pl::modmenu::ConfigControlTypeV2::Toggle;
-    cacheNode.defaultValue = "false";
+    cacheNode.defaultValue = "true";
     cacheNode.currentValue = gProgramBindCache.load(std::memory_order_relaxed) ? "true" : "false";
     cacheNode.hasCurrentValue = true;
     schema.node(std::move(cacheNode));
@@ -1235,9 +1215,9 @@ void refreshSettingsSchema() {
     textureNode.key = "texture_bind_cache";
     textureNode.category = "graphics";
     textureNode.title = "Skip redundant GL texture binds";
-    textureNode.description = "Saved preference. Skips duplicate active-texture and texture-binding calls only when the complete texture hook set is available and GL State-Call Culling is enabled.";
+    textureNode.description = "Always ON preference. Skips duplicate active-texture and texture-binding calls only when the complete texture hook set is available and Arke is not detected.";
     textureNode.type = pl::modmenu::ConfigControlTypeV2::Toggle;
-    textureNode.defaultValue = "false";
+    textureNode.defaultValue = "true";
     textureNode.currentValue = gTextureBindCache.load(std::memory_order_relaxed) ? "true" : "false";
     textureNode.hasCurrentValue = true;
     schema.node(std::move(textureNode));
@@ -1248,9 +1228,9 @@ void refreshSettingsSchema() {
     bufferNode.key = "buffer_bind_cache";
     bufferNode.category = "graphics";
     bufferNode.title = "Skip redundant GL array-buffer binds";
-    bufferNode.description = "Saved preference. Skips duplicate glBindBuffer calls for GL_ARRAY_BUFFER only when its complete hook set is available and GL State-Call Culling is enabled; other buffer targets always pass through.";
+    bufferNode.description = "Always ON preference. Skips duplicate glBindBuffer calls for GL_ARRAY_BUFFER only when its complete hook set is available and Arke is not detected; other buffer targets always pass through.";
     bufferNode.type = pl::modmenu::ConfigControlTypeV2::Toggle;
-    bufferNode.defaultValue = "false";
+    bufferNode.defaultValue = "true";
     bufferNode.currentValue = gBufferBindCache.load(std::memory_order_relaxed) ? "true" : "false";
     bufferNode.hasCurrentValue = true;
     schema.node(std::move(bufferNode));
@@ -1260,9 +1240,9 @@ void refreshSettingsSchema() {
     vertexArrayNode.key = "vertex_array_bind_cache";
     vertexArrayNode.category = "graphics";
     vertexArrayNode.title = "Skip redundant GL vertex-array binds";
-    vertexArrayNode.description = "Saved preference. Skips duplicate glBindVertexArray calls only when the complete vertex-array hook set is available and GL State-Call Culling is enabled.";
+    vertexArrayNode.description = "Always ON preference. Skips duplicate glBindVertexArray calls only when the complete vertex-array hook set is available and Arke is not detected.";
     vertexArrayNode.type = pl::modmenu::ConfigControlTypeV2::Toggle;
-    vertexArrayNode.defaultValue = "false";
+    vertexArrayNode.defaultValue = "true";
     vertexArrayNode.currentValue = gVertexArrayBindCache.load(std::memory_order_relaxed) ? "true" : "false";
     vertexArrayNode.hasCurrentValue = true;
     schema.node(std::move(vertexArrayNode));
@@ -1272,15 +1252,15 @@ void refreshSettingsSchema() {
     framebufferNode.key = "framebuffer_bind_cache";
     framebufferNode.category = "graphics";
     framebufferNode.title = "Skip redundant GL framebuffer binds";
-    framebufferNode.description = "Saved preference. Skips duplicate read/draw framebuffer binds only when the complete framebuffer hook set is available and GL State-Call Culling is enabled.";
+    framebufferNode.description = "Always ON preference. Skips duplicate read/draw framebuffer binds only when the complete framebuffer hook set is available and Arke is not detected.";
     framebufferNode.type = pl::modmenu::ConfigControlTypeV2::Toggle;
-    framebufferNode.defaultValue = "false";
+    framebufferNode.defaultValue = "true";
     framebufferNode.currentValue = gFramebufferBindCache.load(std::memory_order_relaxed) ? "true" : "false";
     framebufferNode.hasCurrentValue = true;
     schema.node(std::move(framebufferNode));
 
     addInfoNode(schema, "profile_policy", "automatic", "How the profile works",
-                "Balanced profiles preserve normal VSync pacing. Maximum FPS preserves uncapped presentation to protect peak FPS; users can manually enable VSync if they prefer it, at the cost of a possible FPS cap. Arke compatibility mode forces these caches off. Manual cache toggles are also subject to those safety checks.");
+                "The five implemented GL skip preferences are always ON. Hook readiness and Arke compatibility still determine whether they actually execute. Entity culling and pipeline-state caching are not implemented in this Android build; VSync remains separately controlled.");
 
     pl::modmenu::setConfigSchemaJson(ModuleId, schema.toJson());
 }
@@ -1322,7 +1302,7 @@ bool BedrockSodiumMod::enable() {
     detail::gArkeDetected.store(arkeDetected, std::memory_order_relaxed);
     if (arkeDetected) {
         mSelf.getLogger().warn(
-            "Arke detected: Sodium+ will keep redundant GL state-call caches disabled for shader compatibility");
+            "Arke detected: always-on skip preferences remain ON, but OpenGL ES state-cache execution is paused for shader compatibility");
     }
 
     const bool registered = pl::modmenu::ModuleBuilder(

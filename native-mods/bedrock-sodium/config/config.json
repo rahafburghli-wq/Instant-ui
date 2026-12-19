@@ -8,13 +8,13 @@
   "disable_vsync": false,
   "manual_vsync_override": false,
   "manual_program_cache_override": false,
-  "program_bind_cache": false,
+  "program_bind_cache": true,
   "manual_texture_cache_override": false,
-  "texture_bind_cache": false,
+  "texture_bind_cache": true,
   "manual_buffer_cache_override": false,
-  "buffer_bind_cache": false,
+  "buffer_bind_cache": true,
   "manual_vertex_array_cache_override": false,
-  "vertex_array_bind_cache": false,
+  "vertex_array_bind_cache": true,
   "manual_framebuffer_cache_override": false,
-  "framebuffer_bind_cache": false
+  "framebuffer_bind_cache": true
 }

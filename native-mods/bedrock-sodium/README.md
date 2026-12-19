@@ -1,6 +1,6 @@
 # Sodium+ v1 (ARM64 LeviPack)
 
-Native Bedrock/LeviLauncher performance mod with device-aware maximum-FPS profiles and editable manual settings.
+Native Bedrock/LeviLauncher performance mod with always-on supported GL skips and device-aware VSync control.
 
 This is inspired by the goals of Java Edition Sodium, not a byte-for-byte Java renderer port. It uses LeviLauncher's native preloader and EGL/OpenGL ES hooks.
 
@@ -8,11 +8,11 @@ This is inspired by the goals of Java Edition Sodium, not a byte-for-byte Java r
 
 Sodium+ scans Android manufacturer/model, SoC/board, total RAM and online CPU cores.
 
-- Maximum FPS tier: at least 5 GiB reported RAM and 8 online cores. Enables each GL state cache whose full hook set is ready and keeps uncapped presentation (VSync off) to preserve peak FPS. Users can enable VSync manually if they prefer display-paced rendering.
-- Balanced tier: at least 4 GiB RAM and 6 online cores. Enables supported GL state caches and keeps normal VSync pacing.
-- Conservative / unknown: keeps experimental state caches off and preserves normal VSync pacing.
+- Every tier requests all five implemented GL skip caches ON. A cache actually executes only when its complete hook set is installed and Arke is not detected.
+- Maximum FPS tier: at least 5 GiB reported RAM and 8 online cores. This tier also requests uncapped presentation (VSync off) to preserve peak FPS.
+- Balanced and Conservative tiers preserve normal VSync pacing. You can manually enable or disable VSync, but the five GL skip preferences stay locked ON.
 
-The thresholds account for Android reporting somewhat less usable memory than the advertised RAM. Your Redmi Note 14 4G 6 GB / 8-core model should fall into Maximum FPS if its system reports the expected RAM and cores; check the detected profile shown in Mod Menu. The Maximum FPS tier intentionally keeps VSync off to preserve the higher peak frame rate; monitor device temperature and frame-time stability when testing with demanding background apps.
+Device tier now controls VSync behaviour only; it does not turn supported GL skip preferences off. Monitor temperature and frame-time stability when testing demanding worlds or background apps.
 
 ## Render-call caches
 
@@ -23,7 +23,7 @@ The thresholds account for Android reporting somewhat less usable memory than th
 - Redundant glBindFramebuffer calls can be skipped while read and draw framebuffer bindings are tracked independently.
 - Android deliberately does not hook glEnable/glDisable: menus issue many capability toggles, and the added detour cost can outweigh the savings from skipping repeats. Capability-state caching is therefore disabled on Android.
 - All state caches are invalidated on context changes and the relevant object deletions. Each cache stays off if its complete hook set does not install.
-- Manual settings can override either cache independently. Disable the texture cache first if textures flicker, appear stale or render incorrectly.
+- All five skip preferences are locked ON. If a visual issue appears, disable Sodium+ as a whole while troubleshooting; Arke automatically pauses the GLES caches.
 
 These caches are experimental optimizations of redundant state-setting calls, not a replacement for Bedrock's renderer. A GL call being skipped does not guarantee an FPS gain on every world or driver.
 
@@ -37,9 +37,9 @@ These caches are experimental optimizations of redundant state-setting calls, no
 - Skip redundant GL array-buffer, vertex-array and framebuffer binds.
 - Automatic optimization and a reset button to clear manual overrides.
 
-The "Optimize HUD / UI graphics state" switch controls the shared GL caches. On supported Balanced / Maximum FPS profiles they can be enabled automatically. The cache applies globally to the renderer, so it may also reduce redundant state changes in HUD/menu passes, but it is not a selective HUD optimization or entity/widget culling. Arke compatibility forces the caches off.
+The five implemented GL skip preferences are always ON and are requested on every Android device tier. The cache applies globally to the renderer, so it may reduce redundant state changes in HUD/menu passes, but it is not selective HUD optimization or entity/widget culling. Runtime activation still requires the complete hook set for each cache. When Arke is detected, Sodium+ keeps the OpenGL ES caches inactive for shader compatibility; the preferences remain ON but do not execute. Vulkan uses a different graphics API, so these OpenGL ES skips do not optimize Arke's Vulkan rendering path.
 
-Manual values take priority over subsequent scans until Reset manual overrides is pressed.
+Only VSync has a manual override. The supported GL skip preferences remain locked ON after device scans and restarts.
 
 ## UI responsiveness
 
@@ -77,9 +77,9 @@ Real-device behavior still needs to be tested on your phone.
 - The Sodium+ FPS/frame-time overlay is off by default. Enable it in the HUD / UI optimizations category only when needed; this overlay is not the game's HUD.
 - The HUD refresh interval can be adjusted from 250 to 2000 ms. Higher values reduce overlay refresh work.
 - GL skip counters are optional and off by default.
-- The "Optimize HUD / UI graphics state" switch enables the same shared GL state caches for HUD/menu and world rendering: duplicate GL program, texture, array-buffer, vertex-array and framebuffer state changes are skipped when their complete hook sets are available. It does not reduce vanilla HUD widget draw count or redraw frequency and is not entity culling.
+- All five supported GL state caches are requested ON for HUD/menu and world rendering: duplicate GL program, texture, array-buffer, vertex-array and framebuffer binds are skipped only when their complete hook sets are available and Arke is absent. This does not reduce vanilla HUD widget draw count or redraw frequency and is not entity culling.
 - Entity and block-entity visibility culling is not enabled: this build has no verified safe visibility-list hook.
-- If an `mods/arke` directory is present beside Sodium+ in the mods directory, Sodium+ disables all redundant GL state-call caches to reduce shader-renderer conflicts. The guard is automatic; manual cache switches cannot override it.
+- The five skip preferences remain ON. If an `mods/arke` directory is present, Sodium+ pauses the OpenGL ES state-cache hooks to avoid shader-renderer conflicts. On Arke's Vulkan path the GLES caches would not optimize Vulkan calls; a dedicated Vulkan implementation would be needed.
 
 The Android artifact uses EGL/OpenGL ES and the Android preloader. The separate Windows x64 LeviLamina client package targets LeviLamina 26.60.x / Minecraft 1.26.60.5 and uses Direct3D 12 state caching.
 
@@ -127,6 +127,6 @@ Android v1 skips the optional FPS overlay callback when that overlay is disabled
 
 ## Persistent settings
 
-The ARM64 LeviPack now bundles `config/config.json` and `config/config.schema.json` for LeviLauncher's Configure editor. At runtime, Sodium+ loads its typed config from the mod's config directory, creates the default config if it is missing, and saves each setting change. Settings include automatic optimization, VSync, supported GL caches, and the FPS/GL-statistics overlay.
+The ARM64 LeviPack now bundles `config/config.json` and `config/config.schema.json` for LeviLauncher's Configure editor. At runtime, Sodium+ loads its typed config from the mod's config directory, creates the default config if it is missing, and saves each setting change. Settings include always-on supported GL skips, VSync control, and the optional FPS/GL-statistics overlay.
 
 The in-game Mod Menu remains usable if config loading fails; Sodium+ logs a warning if it cannot load or save the settings file. Changes to automatic optimization are recalculated from detected hardware when the mod starts, while manual overrides are restored from the config.
