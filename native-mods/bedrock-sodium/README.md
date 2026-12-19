@@ -37,7 +37,7 @@ These caches are experimental optimizations of redundant state-setting calls, no
 - Skip redundant GL array-buffer, vertex-array and framebuffer binds.
 - Automatic optimization and a reset button to clear manual overrides.
 
-The "Optimize HUD / UI graphics state" switch controls the shared GL caches. On supported Balanced / Maximum FPS profiles they can be enabled automatically. The cache applies globally to the renderer, so it may also reduce redundant state changes in HUD/menu passes, but it is not a selective HUD optimization or entity/widget culling. Arke compatibility forces the caches off.
+The five implemented GL skip preferences are always ON and are requested on every Android device tier. The cache applies globally to the renderer, so it may reduce redundant state changes in HUD/menu passes, but it is not selective HUD optimization or entity/widget culling. Runtime activation still requires the complete hook set for each cache. When Arke is detected, Sodium+ keeps the OpenGL ES caches inactive for shader compatibility; the preferences remain ON but do not execute. Vulkan uses a different graphics API, so these OpenGL ES skips do not optimize Arke's Vulkan rendering path.
 
 Manual values take priority over subsequent scans until Reset manual overrides is pressed.
 
@@ -79,7 +79,7 @@ Real-device behavior still needs to be tested on your phone.
 - GL skip counters are optional and off by default.
 - The "Optimize HUD / UI graphics state" switch enables the same shared GL state caches for HUD/menu and world rendering: duplicate GL program, texture, array-buffer, vertex-array and framebuffer state changes are skipped when their complete hook sets are available. It does not reduce vanilla HUD widget draw count or redraw frequency and is not entity culling.
 - Entity and block-entity visibility culling is not enabled: this build has no verified safe visibility-list hook.
-- If an `mods/arke` directory is present beside Sodium+ in the mods directory, Sodium+ disables all redundant GL state-call caches to reduce shader-renderer conflicts. The guard is automatic; manual cache switches cannot override it.
+- The five skip preferences remain ON. If an `mods/arke` directory is present, Sodium+ pauses the OpenGL ES state-cache hooks to avoid shader-renderer conflicts. On Arke's Vulkan path the GLES caches would not optimize Vulkan calls; a dedicated Vulkan implementation would be needed.
 
 The Android artifact uses EGL/OpenGL ES and the Android preloader. The separate Windows x64 LeviLamina client package targets LeviLamina 26.60.x / Minecraft 1.26.60.5 and uses Direct3D 12 state caching.
 
