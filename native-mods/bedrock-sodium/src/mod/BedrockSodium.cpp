@@ -1084,8 +1084,8 @@ void refreshSettingsSchema() {
     resetButton.id = "reset_manual_overrides";
     resetButton.key = "reset_manual_overrides";
     resetButton.category = "automatic";
-    resetButton.title = "Reset manual overrides";
-    resetButton.description = "Return VSync and GL program caching to automatic control.";
+    resetButton.title = "Reset VSync override";
+    resetButton.description = "Return VSync to device-profile control. The supported GL skip preferences stay locked ON.";
     resetButton.type = pl::modmenu::ConfigControlTypeV2::Button;
     resetButton.actionValue = "reset";
     schema.node(std::move(resetButton));
@@ -1205,7 +1205,7 @@ void refreshSettingsSchema() {
     cacheNode.title = "Skip redundant GL program binds";
     cacheNode.description = "Always ON preference. Skips duplicate glUseProgram calls only when the complete program hook set is available and Arke is not detected.";
     cacheNode.type = pl::modmenu::ConfigControlTypeV2::Toggle;
-    cacheNode.defaultValue = "false";
+    cacheNode.defaultValue = "true";
     cacheNode.currentValue = gProgramBindCache.load(std::memory_order_relaxed) ? "true" : "false";
     cacheNode.hasCurrentValue = true;
     schema.node(std::move(cacheNode));
@@ -1217,7 +1217,7 @@ void refreshSettingsSchema() {
     textureNode.title = "Skip redundant GL texture binds";
     textureNode.description = "Always ON preference. Skips duplicate active-texture and texture-binding calls only when the complete texture hook set is available and Arke is not detected.";
     textureNode.type = pl::modmenu::ConfigControlTypeV2::Toggle;
-    textureNode.defaultValue = "false";
+    textureNode.defaultValue = "true";
     textureNode.currentValue = gTextureBindCache.load(std::memory_order_relaxed) ? "true" : "false";
     textureNode.hasCurrentValue = true;
     schema.node(std::move(textureNode));
@@ -1230,7 +1230,7 @@ void refreshSettingsSchema() {
     bufferNode.title = "Skip redundant GL array-buffer binds";
     bufferNode.description = "Always ON preference. Skips duplicate glBindBuffer calls for GL_ARRAY_BUFFER only when its complete hook set is available and Arke is not detected; other buffer targets always pass through.";
     bufferNode.type = pl::modmenu::ConfigControlTypeV2::Toggle;
-    bufferNode.defaultValue = "false";
+    bufferNode.defaultValue = "true";
     bufferNode.currentValue = gBufferBindCache.load(std::memory_order_relaxed) ? "true" : "false";
     bufferNode.hasCurrentValue = true;
     schema.node(std::move(bufferNode));
@@ -1242,7 +1242,7 @@ void refreshSettingsSchema() {
     vertexArrayNode.title = "Skip redundant GL vertex-array binds";
     vertexArrayNode.description = "Always ON preference. Skips duplicate glBindVertexArray calls only when the complete vertex-array hook set is available and Arke is not detected.";
     vertexArrayNode.type = pl::modmenu::ConfigControlTypeV2::Toggle;
-    vertexArrayNode.defaultValue = "false";
+    vertexArrayNode.defaultValue = "true";
     vertexArrayNode.currentValue = gVertexArrayBindCache.load(std::memory_order_relaxed) ? "true" : "false";
     vertexArrayNode.hasCurrentValue = true;
     schema.node(std::move(vertexArrayNode));
@@ -1254,7 +1254,7 @@ void refreshSettingsSchema() {
     framebufferNode.title = "Skip redundant GL framebuffer binds";
     framebufferNode.description = "Always ON preference. Skips duplicate read/draw framebuffer binds only when the complete framebuffer hook set is available and Arke is not detected.";
     framebufferNode.type = pl::modmenu::ConfigControlTypeV2::Toggle;
-    framebufferNode.defaultValue = "false";
+    framebufferNode.defaultValue = "true";
     framebufferNode.currentValue = gFramebufferBindCache.load(std::memory_order_relaxed) ? "true" : "false";
     framebufferNode.hasCurrentValue = true;
     schema.node(std::move(framebufferNode));
