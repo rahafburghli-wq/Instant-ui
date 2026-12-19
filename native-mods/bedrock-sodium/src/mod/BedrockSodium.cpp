@@ -139,18 +139,13 @@ void applyPersistedConfig() {
     gManualVertexArrayCacheOverride.store(config.manual_vertex_array_cache_override, std::memory_order_relaxed);
     gManualFramebufferCacheOverride.store(config.manual_framebuffer_cache_override, std::memory_order_relaxed);
 
-    const bool allowed = config.state_call_culling &&
-        !gArkeDetected.load(std::memory_order_relaxed);
-    gProgramBindCache.store(allowed && config.program_bind_cache &&
-        gProgramBindCacheReady.load(std::memory_order_acquire), std::memory_order_relaxed);
-    gTextureBindCache.store(allowed && config.texture_bind_cache &&
-        gTextureBindCacheReady.load(std::memory_order_acquire), std::memory_order_relaxed);
-    gBufferBindCache.store(allowed && config.buffer_bind_cache &&
-        gBufferBindCacheReady.load(std::memory_order_acquire), std::memory_order_relaxed);
-    gVertexArrayBindCache.store(allowed && config.vertex_array_bind_cache &&
-        gVertexArrayBindCacheReady.load(std::memory_order_acquire), std::memory_order_relaxed);
-    gFramebufferBindCache.store(allowed && config.framebuffer_bind_cache &&
-        gFramebufferBindCacheReady.load(std::memory_order_acquire), std::memory_order_relaxed);
+    // Restore requested values verbatim. refreshActiveGlCacheMask() separately
+    // checks hook readiness and renderer compatibility before activating them.
+    gProgramBindCache.store(config.program_bind_cache, std::memory_order_relaxed);
+    gTextureBindCache.store(config.texture_bind_cache, std::memory_order_relaxed);
+    gBufferBindCache.store(config.buffer_bind_cache, std::memory_order_relaxed);
+    gVertexArrayBindCache.store(config.vertex_array_bind_cache, std::memory_order_relaxed);
+    gFramebufferBindCache.store(config.framebuffer_bind_cache, std::memory_order_relaxed);
 }
 
 std::atomic<std::uint64_t> gArrayBufferCacheEpoch{1};
@@ -185,23 +180,35 @@ std::atomic<std::uint32_t> gActiveGlCacheMask{0};
 
 void refreshActiveGlCacheMask() noexcept {
     std::uint32_t mask = 0;
+    // Keep the user's requested toggle values independent from runtime hook
+    // availability. The active mask is the safety boundary: incomplete hook
+    // sets and shader-renderer conflicts must never enable a cache.
+    const bool cacheAllowed =
+        gStateCallCulling.load(std::memory_order_relaxed) &&
+        !gArkeDetected.load(std::memory_order_relaxed);
     if (gModuleEnabled.load(std::memory_order_relaxed)) {
-        if (gProgramBindCache.load(std::memory_order_relaxed) &&
+        if (cacheAllowed &&
+            gProgramBindCache.load(std::memory_order_relaxed) &&
             gProgramBindCacheReady.load(std::memory_order_acquire))
             mask |= kProgramBindCacheMask;
-        if (gTextureBindCache.load(std::memory_order_relaxed) &&
+        if (cacheAllowed &&
+            gTextureBindCache.load(std::memory_order_relaxed) &&
             gTextureBindCacheReady.load(std::memory_order_acquire))
             mask |= kTextureBindCacheMask;
-        if (gBufferBindCache.load(std::memory_order_relaxed) &&
+        if (cacheAllowed &&
+            gBufferBindCache.load(std::memory_order_relaxed) &&
             gBufferBindCacheReady.load(std::memory_order_acquire))
             mask |= kBufferBindCacheMask;
-        if (gVertexArrayBindCache.load(std::memory_order_relaxed) &&
+        if (cacheAllowed &&
+            gVertexArrayBindCache.load(std::memory_order_relaxed) &&
             gVertexArrayBindCacheReady.load(std::memory_order_acquire))
             mask |= kVertexArrayBindCacheMask;
-        if (gFramebufferBindCache.load(std::memory_order_relaxed) &&
+        if (cacheAllowed &&
+            gFramebufferBindCache.load(std::memory_order_relaxed) &&
             gFramebufferBindCacheReady.load(std::memory_order_acquire))
             mask |= kFramebufferBindCacheMask;
-        if (gPipelineStateCache.load(std::memory_order_relaxed) &&
+        if (cacheAllowed &&
+            gPipelineStateCache.load(std::memory_order_relaxed) &&
             gPipelineStateCacheReady.load(std::memory_order_acquire))
             mask |= kPipelineStateCacheMask;
     }
@@ -904,20 +911,22 @@ void applyAutomaticProfile() {
         const bool performanceCapable = rendererCompatible &&
             (profile.tier == optimizer::Tier::Balanced ||
              profile.tier == optimizer::Tier::High);
+        // These values represent the automatic profile's requested choices.
+        // Hook readiness is checked later when building the active GL cache mask.
         if (!gManualCacheOverride.load(std::memory_order_relaxed)) {
-            gProgramBindCache.store(performanceCapable && gProgramBindCacheReady.load(std::memory_order_acquire), std::memory_order_relaxed);
+            gProgramBindCache.store(performanceCapable, std::memory_order_relaxed);
         }
         if (!gManualTextureCacheOverride.load(std::memory_order_relaxed)) {
-            gTextureBindCache.store(performanceCapable && gTextureBindCacheReady.load(std::memory_order_acquire), std::memory_order_relaxed);
+            gTextureBindCache.store(performanceCapable, std::memory_order_relaxed);
         }
         if (!gManualBufferCacheOverride.load(std::memory_order_relaxed)) {
-            gBufferBindCache.store(performanceCapable && gBufferBindCacheReady.load(std::memory_order_acquire), std::memory_order_relaxed);
+            gBufferBindCache.store(performanceCapable, std::memory_order_relaxed);
         }
         if (!gManualVertexArrayCacheOverride.load(std::memory_order_relaxed)) {
-            gVertexArrayBindCache.store(performanceCapable && gVertexArrayBindCacheReady.load(std::memory_order_acquire), std::memory_order_relaxed);
+            gVertexArrayBindCache.store(performanceCapable, std::memory_order_relaxed);
         }
         if (!gManualFramebufferCacheOverride.load(std::memory_order_relaxed)) {
-            gFramebufferBindCache.store(performanceCapable && gFramebufferBindCacheReady.load(std::memory_order_acquire), std::memory_order_relaxed);
+            gFramebufferBindCache.store(performanceCapable, std::memory_order_relaxed);
         }
         const bool maximumFps = profile.tier == optimizer::Tier::High;
         if (!gManualVsyncOverride.load(std::memory_order_relaxed)) {
@@ -960,13 +969,12 @@ void onConfigChanged(std::string_view, std::string_view key,
         gManualBufferCacheOverride.store(true, std::memory_order_relaxed);
         gManualVertexArrayCacheOverride.store(true, std::memory_order_relaxed);
         gManualFramebufferCacheOverride.store(true, std::memory_order_relaxed);
+        // This is a master safety switch, not a destructive reset of the
+        // individual cache preferences. Turning it back on restores the
+        // user's selected skips; refreshActiveGlCacheMask() keeps unsafe or
+        // unavailable hooks inactive while the master switch is off.
         const bool allowed = enabled &&
             !gArkeDetected.load(std::memory_order_relaxed);
-        gProgramBindCache.store(allowed && gProgramBindCacheReady.load(std::memory_order_acquire), std::memory_order_relaxed);
-        gTextureBindCache.store(allowed && gTextureBindCacheReady.load(std::memory_order_acquire), std::memory_order_relaxed);
-        gBufferBindCache.store(allowed && gBufferBindCacheReady.load(std::memory_order_acquire), std::memory_order_relaxed);
-        gVertexArrayBindCache.store(allowed && gVertexArrayBindCacheReady.load(std::memory_order_acquire), std::memory_order_relaxed);
-        gFramebufferBindCache.store(allowed && gFramebufferBindCacheReady.load(std::memory_order_acquire), std::memory_order_relaxed);
         gPipelineStateCache.store(allowed && gPipelineStateCacheReady.load(std::memory_order_acquire),
                                   std::memory_order_relaxed);
         invalidateGlStateCaches();
@@ -975,33 +983,23 @@ void onConfigChanged(std::string_view, std::string_view key,
         gDisableVsync.store(enabled, std::memory_order_relaxed);
     } else if (key == "program_bind_cache") {
         gManualCacheOverride.store(true, std::memory_order_relaxed);
-        gProgramBindCache.store(enabled && gStateCallCulling.load(std::memory_order_relaxed) &&
-            !gArkeDetected.load(std::memory_order_relaxed) &&
-            gProgramBindCacheReady.load(std::memory_order_acquire), std::memory_order_relaxed);
+        gProgramBindCache.store(enabled, std::memory_order_relaxed);
         invalidateGlStateCaches();
     } else if (key == "texture_bind_cache") {
         gManualTextureCacheOverride.store(true, std::memory_order_relaxed);
-        gTextureBindCache.store(enabled && gStateCallCulling.load(std::memory_order_relaxed) &&
-            !gArkeDetected.load(std::memory_order_relaxed) &&
-            gTextureBindCacheReady.load(std::memory_order_acquire), std::memory_order_relaxed);
+        gTextureBindCache.store(enabled, std::memory_order_relaxed);
         invalidateGlStateCaches();
     } else if (key == "buffer_bind_cache") {
         gManualBufferCacheOverride.store(true, std::memory_order_relaxed);
-        gBufferBindCache.store(enabled && gStateCallCulling.load(std::memory_order_relaxed) &&
-            !gArkeDetected.load(std::memory_order_relaxed) &&
-            gBufferBindCacheReady.load(std::memory_order_acquire), std::memory_order_relaxed);
+        gBufferBindCache.store(enabled, std::memory_order_relaxed);
         invalidateGlStateCaches();
     } else if (key == "vertex_array_bind_cache") {
         gManualVertexArrayCacheOverride.store(true, std::memory_order_relaxed);
-        gVertexArrayBindCache.store(enabled && gStateCallCulling.load(std::memory_order_relaxed) &&
-            !gArkeDetected.load(std::memory_order_relaxed) &&
-            gVertexArrayBindCacheReady.load(std::memory_order_acquire), std::memory_order_relaxed);
+        gVertexArrayBindCache.store(enabled, std::memory_order_relaxed);
         invalidateGlStateCaches();
     } else if (key == "framebuffer_bind_cache") {
         gManualFramebufferCacheOverride.store(true, std::memory_order_relaxed);
-        gFramebufferBindCache.store(enabled && gStateCallCulling.load(std::memory_order_relaxed) &&
-            !gArkeDetected.load(std::memory_order_relaxed) &&
-            gFramebufferBindCacheReady.load(std::memory_order_acquire), std::memory_order_relaxed);
+        gFramebufferBindCache.store(enabled, std::memory_order_relaxed);
         invalidateGlStateCaches();
     } else if (key == "auto_optimize") {
         gAutoOptimize.store(enabled, std::memory_order_relaxed);
@@ -1204,15 +1202,28 @@ void refreshSettingsSchema() {
 
     addInfoNode(schema, "shader_compatibility", "graphics", "Shader-mod compatibility",
                 gArkeDetected.load(std::memory_order_relaxed)
-                    ? "Arke detected in the mods folder. Redundant GL state-call caches are forced off to avoid interfering with its shader renderer."
-                    : "When Arke is present in the mods folder, redundant GL state-call caches are automatically forced off.");
+                    ? "Arke detected in the mods folder. Redundant GL state-call caches are kept inactive to avoid interfering with its shader renderer."
+                    : "When Arke is present in the mods folder, redundant GL state-call caches are automatically kept inactive.");
+
+    const auto availability = [](bool ready) {
+        return ready ? "available" : "unavailable";
+    };
+    const std::string cacheHookStatus =
+        std::string("Program: ") + availability(gProgramBindCacheReady.load(std::memory_order_acquire)) +
+        " | Texture: " + availability(gTextureBindCacheReady.load(std::memory_order_acquire)) +
+        " | Buffer: " + availability(gBufferBindCacheReady.load(std::memory_order_acquire)) +
+        " | Vertex array: " + availability(gVertexArrayBindCacheReady.load(std::memory_order_acquire)) +
+        " | Framebuffer: " + availability(gFramebufferBindCacheReady.load(std::memory_order_acquire)) +
+        ". Selected skip toggles are saved separately; a skip runs only when its complete hook set is available, GL State-Call Culling is on, and Arke is not detected.";
+    addInfoNode(schema, "cache_hook_availability", "graphics", "Cache hook availability",
+                cacheHookStatus);
 
     pl::modmenu::ConfigNodeV2 cacheNode;
     cacheNode.id = "program_bind_cache";
     cacheNode.key = "program_bind_cache";
     cacheNode.category = "graphics";
     cacheNode.title = "Skip redundant GL program binds";
-    cacheNode.description = "Experimental. Skips duplicate glUseProgram calls when context and program invalidation hooks are ready.";
+    cacheNode.description = "Saved preference. Skips duplicate glUseProgram calls only when the complete program hook set is available and GL State-Call Culling is enabled.";
     cacheNode.type = pl::modmenu::ConfigControlTypeV2::Toggle;
     cacheNode.defaultValue = "false";
     cacheNode.currentValue = gProgramBindCache.load(std::memory_order_relaxed) ? "true" : "false";
@@ -1224,7 +1235,7 @@ void refreshSettingsSchema() {
     textureNode.key = "texture_bind_cache";
     textureNode.category = "graphics";
     textureNode.title = "Skip redundant GL texture binds";
-    textureNode.description = "Experimental. Skips duplicate active-texture and texture-binding calls; disable this first if you see texture glitches.";
+    textureNode.description = "Saved preference. Skips duplicate active-texture and texture-binding calls only when the complete texture hook set is available and GL State-Call Culling is enabled.";
     textureNode.type = pl::modmenu::ConfigControlTypeV2::Toggle;
     textureNode.defaultValue = "false";
     textureNode.currentValue = gTextureBindCache.load(std::memory_order_relaxed) ? "true" : "false";
@@ -1237,7 +1248,7 @@ void refreshSettingsSchema() {
     bufferNode.key = "buffer_bind_cache";
     bufferNode.category = "graphics";
     bufferNode.title = "Skip redundant GL array-buffer binds";
-    bufferNode.description = "Experimental. Skips duplicate glBindBuffer calls for GL_ARRAY_BUFFER only; other buffer targets always pass through.";
+    bufferNode.description = "Saved preference. Skips duplicate glBindBuffer calls for GL_ARRAY_BUFFER only when its complete hook set is available and GL State-Call Culling is enabled; other buffer targets always pass through.";
     bufferNode.type = pl::modmenu::ConfigControlTypeV2::Toggle;
     bufferNode.defaultValue = "false";
     bufferNode.currentValue = gBufferBindCache.load(std::memory_order_relaxed) ? "true" : "false";
@@ -1249,7 +1260,7 @@ void refreshSettingsSchema() {
     vertexArrayNode.key = "vertex_array_bind_cache";
     vertexArrayNode.category = "graphics";
     vertexArrayNode.title = "Skip redundant GL vertex-array binds";
-    vertexArrayNode.description = "Experimental. Skips duplicate glBindVertexArray calls with context and deletion invalidation.";
+    vertexArrayNode.description = "Saved preference. Skips duplicate glBindVertexArray calls only when the complete vertex-array hook set is available and GL State-Call Culling is enabled.";
     vertexArrayNode.type = pl::modmenu::ConfigControlTypeV2::Toggle;
     vertexArrayNode.defaultValue = "false";
     vertexArrayNode.currentValue = gVertexArrayBindCache.load(std::memory_order_relaxed) ? "true" : "false";
@@ -1261,7 +1272,7 @@ void refreshSettingsSchema() {
     framebufferNode.key = "framebuffer_bind_cache";
     framebufferNode.category = "graphics";
     framebufferNode.title = "Skip redundant GL framebuffer binds";
-    framebufferNode.description = "Experimental. Tracks read and draw framebuffer bindings separately and invalidates on deletion/context changes.";
+    framebufferNode.description = "Saved preference. Skips duplicate read/draw framebuffer binds only when the complete framebuffer hook set is available and GL State-Call Culling is enabled.";
     framebufferNode.type = pl::modmenu::ConfigControlTypeV2::Toggle;
     framebufferNode.defaultValue = "false";
     framebufferNode.currentValue = gFramebufferBindCache.load(std::memory_order_relaxed) ? "true" : "false";

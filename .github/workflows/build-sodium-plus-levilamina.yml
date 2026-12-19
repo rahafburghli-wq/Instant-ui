@@ -98,7 +98,7 @@ jobs:
               manifest = json.loads(archive.read("bedrock_sodium/manifest.json"))
               assert manifest["type"] == "preload-native"
               assert manifest["name"] == "Sodium+"
-              assert manifest["version"] == "1.0.1", manifest["version"]
+              assert manifest["version"] == "1.0.2", manifest["version"]
               assert manifest["minecraft_versions"] == ["1.26.7*"]
               prefix = manifest["minecraft_versions"][0][:-1]
               assert "1.26.70".startswith(prefix)
@@ -148,7 +148,7 @@ jobs:
               assert packaged["name"] == "bedrock_sodium"
               assert packaged["display_name"] == "Sodium+"
               assert packaged["icon"] == "icon.png"
-              assert packaged["version"] == "1.0.1"
+              assert packaged["version"] == "1.0.2"
               assert archive.read("icon.png") == Path("native-mods/bedrock-sodium/icon.png").read_bytes()
           PY
 
@@ -213,7 +213,7 @@ jobs:
 
           $manifest = Get-Content $manifestPath -Raw | ConvertFrom-Json
           if ($manifest.type -ne "native") { throw "Expected LeviLamina native manifest." }
-          if ($manifest.version -ne "1.0.1") { throw "Expected Sodium+ 1.0.1 manifest version; got $($manifest.version)." }
+          if ($manifest.version -ne "1.0.2") { throw "Expected Sodium+ 1.0.2 manifest version; got $($manifest.version)." }
           if (!$manifest.entry) { throw "Manifest has no native entry." }
           $entryPath = Join-Path $packageDir $manifest.entry
           if (!(Test-Path $entryPath)) { throw "Native entry DLL missing: $entryPath" }
@@ -310,9 +310,9 @@ jobs:
       - name: Publish combined release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v4.0.2
+          tag_name: v4.0.3
           target_commitish: ${{ github.sha }}
-          name: Sodium+ v1 - Android menu rendering fix + Windows LeviLamina
+          name: Sodium+ v1 - Android skip-toggle persistence fix + Windows LeviLamina
           make_latest: true
           draft: false
           prerelease: false
@@ -328,7 +328,7 @@ jobs:
             - Android ARM64 LeviLauncher package supports Bedrock 1.26.70 and 1.26.71.
             - Android menu-rendering overhead reduction: capability-state caching and the glEnable/glDisable detours are disabled on Android, leaving those calls on the original driver path.
             - The EGL cache fix distinguishes context/display changes from draw-surface changes, avoiding unnecessary cache invalidation when menus switch surfaces.
-            - Saved Android settings are loaded on startup and retained across menu visits.
+            - Android skip toggles retain their selected ON/OFF values across settings tabs and restarts; runtime skips remain gated by complete hook availability and compatibility checks.
             - Maximum FPS keeps uncapped presentation; manual VSync remains available.
             - Windows x64 LeviLamina package is rebuilt for the existing LeviLamina 26.60.x / Bedrock 1.26.60.5 target. Its renderer implementation is unchanged.
 
