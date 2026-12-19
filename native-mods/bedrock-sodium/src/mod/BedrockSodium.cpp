@@ -1202,8 +1202,8 @@ void refreshSettingsSchema() {
 
     addInfoNode(schema, "shader_compatibility", "graphics", "Shader-mod compatibility",
                 gArkeDetected.load(std::memory_order_relaxed)
-                    ? "Arke detected in the mods folder. Redundant GL state-call caches are forced off to avoid interfering with its shader renderer."
-                    : "When Arke is present in the mods folder, redundant GL state-call caches are automatically forced off.");
+                    ? "Arke detected in the mods folder. Redundant GL state-call caches are kept inactive to avoid interfering with its shader renderer."
+                    : "When Arke is present in the mods folder, redundant GL state-call caches are automatically kept inactive.");
 
     const auto availability = [](bool ready) {
         return ready ? "available" : "unavailable";
@@ -1223,7 +1223,7 @@ void refreshSettingsSchema() {
     cacheNode.key = "program_bind_cache";
     cacheNode.category = "graphics";
     cacheNode.title = "Skip redundant GL program binds";
-    cacheNode.description = "Experimental. Skips duplicate glUseProgram calls when context and program invalidation hooks are ready.";
+    cacheNode.description = "Saved preference. Skips duplicate glUseProgram calls only when the complete program hook set is available and GL State-Call Culling is enabled.";
     cacheNode.type = pl::modmenu::ConfigControlTypeV2::Toggle;
     cacheNode.defaultValue = "false";
     cacheNode.currentValue = gProgramBindCache.load(std::memory_order_relaxed) ? "true" : "false";
@@ -1235,7 +1235,7 @@ void refreshSettingsSchema() {
     textureNode.key = "texture_bind_cache";
     textureNode.category = "graphics";
     textureNode.title = "Skip redundant GL texture binds";
-    textureNode.description = "Experimental. Skips duplicate active-texture and texture-binding calls; disable this first if you see texture glitches.";
+    textureNode.description = "Saved preference. Skips duplicate active-texture and texture-binding calls only when the complete texture hook set is available and GL State-Call Culling is enabled.";
     textureNode.type = pl::modmenu::ConfigControlTypeV2::Toggle;
     textureNode.defaultValue = "false";
     textureNode.currentValue = gTextureBindCache.load(std::memory_order_relaxed) ? "true" : "false";
@@ -1248,7 +1248,7 @@ void refreshSettingsSchema() {
     bufferNode.key = "buffer_bind_cache";
     bufferNode.category = "graphics";
     bufferNode.title = "Skip redundant GL array-buffer binds";
-    bufferNode.description = "Experimental. Skips duplicate glBindBuffer calls for GL_ARRAY_BUFFER only; other buffer targets always pass through.";
+    bufferNode.description = "Saved preference. Skips duplicate glBindBuffer calls for GL_ARRAY_BUFFER only when its complete hook set is available and GL State-Call Culling is enabled; other buffer targets always pass through.";
     bufferNode.type = pl::modmenu::ConfigControlTypeV2::Toggle;
     bufferNode.defaultValue = "false";
     bufferNode.currentValue = gBufferBindCache.load(std::memory_order_relaxed) ? "true" : "false";
@@ -1260,7 +1260,7 @@ void refreshSettingsSchema() {
     vertexArrayNode.key = "vertex_array_bind_cache";
     vertexArrayNode.category = "graphics";
     vertexArrayNode.title = "Skip redundant GL vertex-array binds";
-    vertexArrayNode.description = "Experimental. Skips duplicate glBindVertexArray calls with context and deletion invalidation.";
+    vertexArrayNode.description = "Saved preference. Skips duplicate glBindVertexArray calls only when the complete vertex-array hook set is available and GL State-Call Culling is enabled.";
     vertexArrayNode.type = pl::modmenu::ConfigControlTypeV2::Toggle;
     vertexArrayNode.defaultValue = "false";
     vertexArrayNode.currentValue = gVertexArrayBindCache.load(std::memory_order_relaxed) ? "true" : "false";
@@ -1272,7 +1272,7 @@ void refreshSettingsSchema() {
     framebufferNode.key = "framebuffer_bind_cache";
     framebufferNode.category = "graphics";
     framebufferNode.title = "Skip redundant GL framebuffer binds";
-    framebufferNode.description = "Experimental. Tracks read and draw framebuffer bindings separately and invalidates on deletion/context changes.";
+    framebufferNode.description = "Saved preference. Skips duplicate read/draw framebuffer binds only when the complete framebuffer hook set is available and GL State-Call Culling is enabled.";
     framebufferNode.type = pl::modmenu::ConfigControlTypeV2::Toggle;
     framebufferNode.defaultValue = "false";
     framebufferNode.currentValue = gFramebufferBindCache.load(std::memory_order_relaxed) ? "true" : "false";
