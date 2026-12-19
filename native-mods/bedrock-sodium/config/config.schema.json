@@ -12,8 +12,8 @@
       "default": 1
     },
     "auto_optimize": {
-      "title": "Automatic Optimization",
-      "description": "Scan the device and choose safe performance settings automatically.",
+      "title": "Always-on Optimization",
+      "description": "Keep all implemented GL skip preferences ON; runtime hook and renderer checks still apply.",
       "type": "boolean",
       "default": true
     },
@@ -39,7 +39,7 @@
     },
     "state_call_culling": {
       "title": "GL State-Call Culling",
-      "description": "Master switch for skipping redundant OpenGL state changes when supported.",
+      "description": "Always ON master preference for implemented OpenGL state skips; runtime safety checks still apply.",
       "type": "boolean",
       "default": true
     },
@@ -57,7 +57,7 @@
     },
     "manual_program_cache_override": {
       "title": "Manual Program Cache Override",
-      "description": "Keep the Program Bind Cache value instead of using the automatic device profile.",
+      "description": "Legacy setting; ignored because the Program Bind Cache is locked ON.",
       "type": "boolean",
       "default": false
     },
@@ -65,11 +65,11 @@
       "title": "Program Bind Cache",
       "description": "Skip repeated OpenGL program binds when the cache is available and safe.",
       "type": "boolean",
-      "default": false
+      "default": true
     },
     "manual_texture_cache_override": {
       "title": "Manual Texture Cache Override",
-      "description": "Keep the Texture Bind Cache value instead of using the automatic device profile.",
+      "description": "Legacy setting; ignored because the Texture Bind Cache is locked ON.",
       "type": "boolean",
       "default": false
     },
@@ -77,11 +77,11 @@
       "title": "Texture Bind Cache",
       "description": "Skip repeated OpenGL texture binds when the cache is available and safe.",
       "type": "boolean",
-      "default": false
+      "default": true
     },
     "manual_buffer_cache_override": {
       "title": "Manual Buffer Cache Override",
-      "description": "Keep the Buffer Bind Cache value instead of using the automatic device profile.",
+      "description": "Legacy setting; ignored because the Buffer Bind Cache is locked ON.",
       "type": "boolean",
       "default": false
     },
@@ -89,11 +89,11 @@
       "title": "Buffer Bind Cache",
       "description": "Skip repeated OpenGL buffer binds when the cache is available and safe.",
       "type": "boolean",
-      "default": false
+      "default": true
     },
     "manual_vertex_array_cache_override": {
       "title": "Manual Vertex Array Cache Override",
-      "description": "Keep the Vertex Array Bind Cache value instead of using the automatic device profile.",
+      "description": "Legacy setting; ignored because the Vertex Array Bind Cache is locked ON.",
       "type": "boolean",
       "default": false
     },
@@ -101,11 +101,11 @@
       "title": "Vertex Array Bind Cache",
       "description": "Skip repeated OpenGL vertex-array binds when the cache is available and safe.",
       "type": "boolean",
-      "default": false
+      "default": true
     },
     "manual_framebuffer_cache_override": {
       "title": "Manual Framebuffer Cache Override",
-      "description": "Keep the Framebuffer Bind Cache value instead of using the automatic device profile.",
+      "description": "Legacy setting; ignored because the Framebuffer Bind Cache is locked ON.",
       "type": "boolean",
       "default": false
     },
@@ -113,7 +113,7 @@
       "title": "Framebuffer Bind Cache",
       "description": "Skip repeated OpenGL framebuffer binds when the cache is available and safe.",
       "type": "boolean",
-      "default": false
+      "default": true
     }
   },
   "required": [
