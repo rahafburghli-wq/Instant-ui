@@ -47,3 +47,6 @@ private:
 };
 
 } // namespace pl::config
+
+// The real preloader exposes its runtime mod API through this namespace.
+namespace pl { namespace mod = ll::mod; }
