@@ -17,15 +17,15 @@ struct SodiumPlusConfig {
     bool disable_vsync = false;
     bool manual_vsync_override = false;
     bool manual_program_cache_override = false;
-    bool program_bind_cache = false;
+    bool program_bind_cache = true;
     bool manual_texture_cache_override = false;
-    bool texture_bind_cache = false;
+    bool texture_bind_cache = true;
     bool manual_buffer_cache_override = false;
-    bool buffer_bind_cache = false;
+    bool buffer_bind_cache = true;
     bool manual_vertex_array_cache_override = false;
-    bool vertex_array_bind_cache = false;
+    bool vertex_array_bind_cache = true;
     bool manual_framebuffer_cache_override = false;
-    bool framebuffer_bind_cache = false;
+    bool framebuffer_bind_cache = true;
 };
 
 } // namespace bedrock_sodium
