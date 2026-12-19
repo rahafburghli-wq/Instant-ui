@@ -924,9 +924,9 @@ void applyAutomaticProfile() {
             // manually; avoid reducing the peak FPS by default.
             gDisableVsync.store(maximumFps, std::memory_order_relaxed);
         }
-        gPipelineStateCache.store(performanceCapable &&
-            gPipelineStateCacheReady.load(std::memory_order_acquire),
-            std::memory_order_relaxed);
+        // Pipeline-state caching is deliberately unavailable in the Android
+        // GLES build; leave it disabled rather than forcing an unsupported path.
+        gPipelineStateCache.store(false, std::memory_order_relaxed);
     }
 
     refreshActiveGlCacheMask();
