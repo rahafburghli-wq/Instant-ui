@@ -1,6 +1,7 @@
 #include "mod/BedrockSodium.h"
 #include "mod/SodiumPlusConfig.h"
 #include "optimizer/DeviceProfile.h"
+#include "optimizer/NativeRenderOptimizations.h"
 
 #include <EGL/egl.h>
 #include <GLES3/gl3.h>
@@ -54,6 +55,9 @@ std::atomic<bool> gShowFps{false};
 std::atomic<bool> gShowGlStats{false};
 std::atomic<int> gHudRefreshMs{500};
 std::atomic<bool> gArkeDetected{false};
+std::atomic<bool> gNativeChunkCulling{true};
+std::atomic<bool> gBeaconCulling{true};
+std::atomic<bool> gTerrainAtlasDownscale{false};
 std::atomic<bool> gStateCallCulling{true};
 std::atomic<bool> gDisableVsync{false};
 std::atomic<bool> gProgramBindCache{false};
@@ -101,6 +105,9 @@ SodiumPlusConfig configSnapshotFromRuntime() {
     config.vertex_array_bind_cache = gVertexArrayBindCache.load(std::memory_order_relaxed);
     config.manual_framebuffer_cache_override = gManualFramebufferCacheOverride.load(std::memory_order_relaxed);
     config.framebuffer_bind_cache = gFramebufferBindCache.load(std::memory_order_relaxed);
+    config.native_chunk_culling = gNativeChunkCulling.load(std::memory_order_relaxed);
+    config.beacon_culling = gBeaconCulling.load(std::memory_order_relaxed);
+    config.terrain_atlas_downscale = gTerrainAtlasDownscale.load(std::memory_order_relaxed);
     return config;
 }
 
@@ -149,6 +156,9 @@ void applyPersistedConfig() {
     gBufferBindCache.store(true, std::memory_order_relaxed);
     gVertexArrayBindCache.store(true, std::memory_order_relaxed);
     gFramebufferBindCache.store(true, std::memory_order_relaxed);
+    gNativeChunkCulling.store(config.native_chunk_culling, std::memory_order_relaxed);
+    gBeaconCulling.store(config.beacon_culling, std::memory_order_relaxed);
+    gTerrainAtlasDownscale.store(config.terrain_atlas_downscale, std::memory_order_relaxed);
 }
 
 std::atomic<std::uint64_t> gArrayBufferCacheEpoch{1};
@@ -892,6 +902,10 @@ void linkProgramDetour(GLuint program) {
 
 void onModuleToggle(std::string_view, bool enabled) {
     gModuleEnabled.store(enabled, std::memory_order_relaxed);
+    native_render::configure(enabled, gArkeDetected.load(std::memory_order_relaxed),
+        gNativeChunkCulling.load(std::memory_order_relaxed),
+        gBeaconCulling.load(std::memory_order_relaxed),
+        gTerrainAtlasDownscale.load(std::memory_order_relaxed));
     refreshActiveGlCacheMask();
     refreshTrackGlStats();
     invalidateGlStateCaches();
@@ -985,6 +999,24 @@ void onConfigChanged(std::string_view, std::string_view key,
         // still decide whether the corresponding hook may execute.
         gFramebufferBindCache.store(true, std::memory_order_relaxed);
         invalidateGlStateCaches();
+    } else if (key == "native_chunk_culling") {
+        gNativeChunkCulling.store(enabled, std::memory_order_relaxed);
+        native_render::configure(gModuleEnabled.load(std::memory_order_relaxed),
+            gArkeDetected.load(std::memory_order_relaxed), enabled,
+            gBeaconCulling.load(std::memory_order_relaxed),
+            gTerrainAtlasDownscale.load(std::memory_order_relaxed));
+    } else if (key == "beacon_culling") {
+        gBeaconCulling.store(enabled, std::memory_order_relaxed);
+        native_render::configure(gModuleEnabled.load(std::memory_order_relaxed),
+            gArkeDetected.load(std::memory_order_relaxed),
+            gNativeChunkCulling.load(std::memory_order_relaxed), enabled,
+            gTerrainAtlasDownscale.load(std::memory_order_relaxed));
+    } else if (key == "terrain_atlas_downscale") {
+        gTerrainAtlasDownscale.store(enabled, std::memory_order_relaxed);
+        native_render::configure(gModuleEnabled.load(std::memory_order_relaxed),
+            gArkeDetected.load(std::memory_order_relaxed),
+            gNativeChunkCulling.load(std::memory_order_relaxed),
+            gBeaconCulling.load(std::memory_order_relaxed), enabled);
     } else if (key == "auto_optimize") {
         gAutoOptimize.store(true, std::memory_order_relaxed);
         applyAutomaticProfile();
@@ -1037,6 +1069,22 @@ void addInfoNode(pl::modmenu::ConfigSchemaBuilder &schema,
     schema.node(std::move(node));
 }
 
+void addToggleNode(pl::modmenu::ConfigSchemaBuilder &schema,
+                   std::string id, std::string category,
+                   std::string title, std::string description, bool value) {
+    pl::modmenu::ConfigNodeV2 node;
+    node.id = std::move(id);
+    node.key = node.id;
+    node.category = std::move(category);
+    node.title = std::move(title);
+    node.description = std::move(description);
+    node.type = pl::modmenu::ConfigControlTypeV2::Toggle;
+    node.defaultValue = value ? "true" : "false";
+    node.currentValue = value ? "true" : "false";
+    node.hasCurrentValue = true;
+    schema.node(std::move(node));
+}
+
 void refreshSettingsSchema() {
     if (!gMod.load(std::memory_order_acquire)) return;
 
@@ -1050,7 +1098,7 @@ void refreshSettingsSchema() {
     schema.category("automatic", "Automatic optimization",
                     "Detects your Android device and selects a safe performance profile.")
           .category("graphics", "Graphics optimizations",
-                    "Controls redundant graphics-state calls. Entity visibility culling is not exposed by the current safe hooks.")
+                    "Reduces duplicate graphics-state calls and exposes build-verified chunk, beacon and optional terrain-atlas optimizations.")
           .category("hud", "HUD / UI optimizations",
                     "Shared GL state caching can reduce repeated state setup in HUD and menus as well as the rest of the renderer. It does not skip HUD widgets or redraws.")
           .defaultCategory("automatic");
@@ -1177,8 +1225,19 @@ void refreshSettingsSchema() {
                 "Additional graphics-state caching",
                 "Skips repeated enable/disable calls for selected non-indexed GLES capabilities (depth, cull, stencil and related states). Indexed scissor and blend state are deliberately excluded. It does not skip draw calls or hide entities.");
 
+    addInfoNode(schema, "native_render_status", "graphics", "Native rendering support",
+                native_render::status());
+    addToggleNode(schema, "native_chunk_culling", "graphics", "Native chunk culling",
+        "Use Bedrock's Perspective chunk selector instead of its Manhattan selector. This does not change render distance and only activates on the exact verified game build.",
+        gNativeChunkCulling.load(std::memory_order_relaxed));
+    addToggleNode(schema, "beacon_culling", "graphics", "Beacon culling",
+        "Skip verified distant beacon beam segments beyond 16 horizontal blocks. Only activates on the exact verified game build.",
+        gBeaconCulling.load(std::memory_order_relaxed));
+    addToggleNode(schema, "terrain_atlas_downscale", "graphics", "Terrain atlas downscaling",
+        "Experimental memory reduction. May reduce terrain texture quality; disabled by default and applied when the terrain atlas is rebuilt.",
+        gTerrainAtlasDownscale.load(std::memory_order_relaxed));
     addInfoNode(schema, "entity_culling_status", "graphics", "Entity / block-entity culling",
-                "Not enabled: the current safe hook set does not expose Bedrock's entity visibility list. Sodium+ will not hide entities or block entities through generic GL calls.");
+                "Entity visibility culling is not included. Native chunk culling changes Bedrock's chunk-selection policy; it does not hide entities or block entities.");
 
     addInfoNode(schema, "shader_compatibility", "graphics", "Shader-mod compatibility",
                 gArkeDetected.load(std::memory_order_relaxed)
@@ -1260,7 +1319,7 @@ void refreshSettingsSchema() {
     schema.node(std::move(framebufferNode));
 
     addInfoNode(schema, "profile_policy", "automatic", "How the profile works",
-                "The five implemented GL skip preferences are always ON. Hook readiness and Arke compatibility still determine whether they actually execute. Entity culling and pipeline-state caching are not implemented in this Android build; VSync remains separately controlled.");
+                "The five implemented GL skip preferences remain ON. Native chunk and beacon optimizations require the exact verified game build and compatible renderer. Terrain atlas downscaling is optional and OFF by default; VSync remains separately controlled.");
 
     pl::modmenu::setConfigSchemaJson(ModuleId, schema.toJson());
 }
@@ -1308,7 +1367,7 @@ bool BedrockSodiumMod::enable() {
     const bool registered = pl::modmenu::ModuleBuilder(
         std::string(detail::ModuleId), "Sodium+")
         .modId(mSelf.getId())
-        .description("Device-aware Android performance profiles with editable manual EGL/GLES controls.")
+        .description("Android performance optimization with verified native rendering controls and graphics-state skips.")
         .defaultEnabled(true)
         .onToggle(detail::onModuleToggle)
         .onConfigChanged(detail::onConfigChanged)
@@ -1322,6 +1381,17 @@ bool BedrockSodiumMod::enable() {
     const bool hooksReady = installHooks();
     detail::applyPersistedConfig();
     detail::applyAutomaticProfile();
+    const bool nativeHooksReady = native_render::install(arkeDetected);
+    native_render::configure(true, arkeDetected,
+        detail::gNativeChunkCulling.load(std::memory_order_relaxed),
+        detail::gBeaconCulling.load(std::memory_order_relaxed),
+        detail::gTerrainAtlasDownscale.load(std::memory_order_relaxed));
+    detail::refreshSettingsSchema();
+    if (!nativeHooksReady) {
+        mSelf.getLogger().info("Native rendering optimizations inactive: {}", native_render::status());
+    } else {
+        mSelf.getLogger().info("Native rendering status: {}", native_render::status());
+    }
     if (!hooksReady) {
         mSelf.getLogger().warn("EGL swap hook unavailable; FPS HUD and frame sampling will be unavailable");
     }
@@ -1337,6 +1407,10 @@ bool BedrockSodiumMod::enable() {
 
 bool BedrockSodiumMod::disable() {
     detail::gModuleEnabled.store(false, std::memory_order_relaxed);
+    native_render::configure(false, detail::gArkeDetected.load(std::memory_order_relaxed),
+        detail::gNativeChunkCulling.load(std::memory_order_relaxed),
+        detail::gBeaconCulling.load(std::memory_order_relaxed),
+        detail::gTerrainAtlasDownscale.load(std::memory_order_relaxed));
     detail::gActiveGlCacheMask.store(0, std::memory_order_release);
     detail::gTrackGlStats.store(false, std::memory_order_relaxed);
     detail::gProgramBindCache.store(false, std::memory_order_relaxed);
@@ -1367,6 +1441,7 @@ bool BedrockSodiumMod::disable() {
 
 bool BedrockSodiumMod::unload() {
     disable();
+    native_render::shutdown();
     closeGraphicsLibraries();
     mSelf.getLogger().info("Sodium+ unloaded");
     return true;

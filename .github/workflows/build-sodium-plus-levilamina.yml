@@ -94,11 +94,12 @@ jobs:
                   "bedrock_sodium/icon.png",
                   "bedrock_sodium/config/config.json",
                   "bedrock_sodium/config/config.schema.json",
+                  "bedrock_sodium/licenses/MIT-native-rendering-code.txt",
               }, sorted(names)
               manifest = json.loads(archive.read("bedrock_sodium/manifest.json"))
               assert manifest["type"] == "preload-native"
               assert manifest["name"] == "Sodium+"
-              assert manifest["version"] == "1.0.3", manifest["version"]
+              assert manifest["version"] == "1.0.4", manifest["version"]
               assert manifest["minecraft_versions"] == ["1.26.7*"]
               prefix = manifest["minecraft_versions"][0][:-1]
               assert "1.26.70".startswith(prefix)
@@ -148,7 +149,7 @@ jobs:
               assert packaged["name"] == "bedrock_sodium"
               assert packaged["display_name"] == "Sodium+"
               assert packaged["icon"] == "icon.png"
-              assert packaged["version"] == "1.0.3"
+              assert packaged["version"] == "1.0.4"
               assert archive.read("icon.png") == Path("native-mods/bedrock-sodium/icon.png").read_bytes()
           PY
 
@@ -310,9 +311,9 @@ jobs:
       - name: Publish combined release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v4.0.4
+          tag_name: v4.1.0
           target_commitish: ${{ github.sha }}
-          name: Sodium+ v1 - Always-on supported Android skips + Windows LeviLamina
+          name: Sodium+ v4.1.0 — Native rendering optimizations
           make_latest: true
           draft: false
           prerelease: false
@@ -323,14 +324,16 @@ jobs:
             dist/android-catalog/sodium-plus-v1-android-arm64.mcmod
             dist/windows/sodium-plus-v1-windows-x64-levilamina.zip
           body: |
-            ## Sodium+ v1 — Android + Windows
+            ## Sodium+ v4.1.0 — Android + Windows
 
-            - Android ARM64 LeviLauncher package supports Bedrock 1.26.70 and 1.26.71.
-            - All five implemented OpenGL ES state-skip preferences are now locked ON by default on Android.
-            - Each GL skip only executes when its complete hook set is installed. The Arke compatibility guard still pauses GLES caches when Arke is detected.
-            - Arke Vulkan rendering uses a different graphics API; these GLES skip hooks do not optimize Vulkan calls.
-            - Entity visibility culling and pipeline-state caching remain unavailable in this Android build; no unsupported hooks are forced.
-            - Maximum FPS presentation and VSync handling remain separately controlled.
-            - Windows x64 LeviLamina package is rebuilt for the existing LeviLamina 26.60.x / Bedrock 1.26.60.5 target.
+            **Android ARM64** supports Bedrock 1.26.70 and 1.26.71 for the existing graphics-state optimizations. The new native rendering options are enabled only on the exact verified Bedrock 1.26.70 binary:
 
-            CI validates both platform packages and their metadata. Real-device Android FPS, frame-time stability, and Windows in-game behavior still require runtime testing.
+            - **Native Chunk Culling:** selects Bedrock's Perspective chunk-selection mode in place of its Manhattan selector for the supported native mode.
+            - **Beacon Culling:** skips verified distant beacon beam segments beyond 16 horizontal blocks.
+            - **Terrain Atlas Downscaling:** optional and OFF by default. It requests a smaller terrain-atlas budget, checks the rebuilt atlas, and restores the original budget if validation fails. Texture quality may be reduced when enabled.
+
+            These native hooks remain inactive on Bedrock 1.26.71, unrecognized game builds, and when Arke is detected. The five existing GL state-skip preferences remain requested ON, with their existing complete-hook and compatibility checks. No custom entity-visibility system, render-distance change, or Vulkan renderer change is included.
+
+            **Windows x64 LeviLamina** remains on its existing LeviLamina 26.60.x / Bedrock 1.26.60.5 target; its renderer behavior is unchanged.
+
+            CI validates the Android and Windows packages. The new native rendering options still require in-game testing on a supported 1.26.70 Android installation; no FPS uplift is guaranteed.

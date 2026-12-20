@@ -27,6 +27,16 @@ Device tier now controls VSync behaviour only; it does not turn supported GL ski
 
 These caches are experimental optimizations of redundant state-setting calls, not a replacement for Bedrock's renderer. A GL call being skipped does not guarantee an FPS gain on every world or driver.
 
+## Native rendering optimizations
+
+The Android build includes three additional native rendering controls. These use an exact Bedrock 1.26.70 build identifier plus independent code and call-site signature checks. They remain inactive on Bedrock 1.26.71, unknown builds, and whenever Arke is detected. A successful package build alone does not prove these features are active on a device; check the native rendering status shown in the mod settings.
+
+- **Native Chunk Culling:** requests Bedrock's Perspective chunk selector in place of the Manhattan selector, and only for the verified native mode that it can safely replace. Shadow, orthographic, bypass, unknown and already-Perspective modes pass through unchanged. This is not entity occlusion culling and does not change render distance.
+- **Beacon Culling:** skips the verified distant beacon beam segment call when the beacon is more than 16 blocks away horizontally. Unknown actor, camera or call-site data always passes through.
+- **Terrain Atlas Downscaling:** optional and OFF by default. When enabled, Sodium+ first builds the normal terrain atlas, then requests a quarter-area budget and verifies the resulting atlas dimensions, mip levels, buffers, byte count and UVs. It restores the original atlas if verification fails. This may lower texture quality and only takes effect when Bedrock rebuilds the terrain atlas.
+
+The three native options can be toggled independently. Hook installation is all-or-nothing per feature; each is left unavailable when its exact signatures or required hook set do not match. Disabling Sodium+ stops all native optimization actions without removing the installed detours.
+
 ## Manual settings
 
 - HUD / UI graphics-state optimization: the shared GL caches can reduce redundant state setup in HUD and menu rendering as well as world rendering. This does not skip widget draw calls or reduce the vanilla HUD redraw frequency.
@@ -47,13 +57,14 @@ Instant UI overrides Bedrock's standard UI transition timing variables and loadi
 
 ## Limits
 
-Sodium+ does not overclock CPU/GPU, change Android's governor, bypass thermal limits, modify Minecraft's internal chunk renderer, add entity culling, or change render distance. Entity culling is not included because this build does not expose a safe Bedrock entity visibility/render-list interface; attempting it through generic GL hooks could incorrectly hide visible entities. Maximum FPS VSync-off mode may increase heat, battery drain and tearing; users can manually enable VSync when they prefer display-paced rendering. Stop using experimental GL caches if visual glitches or crashes appear.
+Sodium+ does not overclock CPU/GPU, change Android's governor, bypass thermal limits, replace Minecraft's chunk renderer, add entity visibility culling, or change render distance. Native Chunk Culling only selects Bedrock's verified Perspective chunk-selection mode; it does not add a custom visibility system. Entity and block-entity culling remain unavailable because this build does not expose a verified safe visibility-list interface. Maximum FPS VSync-off mode may increase heat, battery drain and tearing; users can manually enable VSync when they prefer display-paced rendering. Stop using experimental GL caches if visual glitches or crashes appear.
 
 No fixed memory offsets, server packet hooks, movement edits or gameplay automation are used.
 
 ## Target and build
 
-- Minecraft Bedrock: 1.26.70 and 1.26.71 (manifest prefix: 1.26.7*)
+- Minecraft Bedrock: 1.26.70 and 1.26.71 for the existing EGL/GLES state caches (manifest prefix: 1.26.7*)
+- Native chunk, beacon and terrain-atlas hooks: exact verified Bedrock 1.26.70 binary only
 - Android ABI: arm64-v8a
 - LeviLauncher Android native preloader
 - Android NDK 28.2.13676358 (r28c)
@@ -66,7 +77,7 @@ GitHub Actions builds sodium-plus-v1-arm64-v8a.levipack and the matching LeviMC 
 2. Import sodium-plus-v1-arm64-v8a.levipack.
 3. Enable Sodium+ and check the detected tier in its Automatic optimization category.
 4. Test identical world and render settings before/after; compare average FPS and frame-time, not only peak FPS.
-5. If texture issues appear, disable Skip redundant GL texture binds; if program/shader issues appear, disable Skip redundant GL program binds.
+5. Native rendering features are build-verified and have independent toggles. Terrain atlas downscaling is OFF by default; enable it only when testing texture-memory savings and compare texture quality.
 6. Turn off the FPS HUD after testing to shave off its small overlay/sampling work.
 
 Real-device behavior still needs to be tested on your phone.
@@ -79,6 +90,7 @@ Real-device behavior still needs to be tested on your phone.
 - GL skip counters are optional and off by default.
 - All five supported GL state caches are requested ON for HUD/menu and world rendering: duplicate GL program, texture, array-buffer, vertex-array and framebuffer binds are skipped only when their complete hook sets are available and Arke is absent. This does not reduce vanilla HUD widget draw count or redraw frequency and is not entity culling.
 - Entity and block-entity visibility culling is not enabled: this build has no verified safe visibility-list hook.
+- Native chunk culling changes Bedrock's Perspective/Manhattan chunk-selector choice on the exact 1.26.70 binary; beacon culling and optional terrain-atlas downscaling use separate verified hooks.
 - The five skip preferences remain ON. If an `mods/arke` directory is present, Sodium+ pauses the OpenGL ES state-cache hooks to avoid shader-renderer conflicts. On Arke's Vulkan path the GLES caches would not optimize Vulkan calls; a dedicated Vulkan implementation would be needed.
 
 The Android artifact uses EGL/OpenGL ES and the Android preloader. The separate Windows x64 LeviLamina client package targets LeviLamina 26.60.x / Minecraft 1.26.60.5 and uses Direct3D 12 state caching.
@@ -86,7 +98,7 @@ The Android artifact uses EGL/OpenGL ES and the Android preloader. The separate 
 
 ## Explicitly excluded rendering features
 
-This build contains **no entity frustum culling**, **no chunk-material cache**, and **no chunk-renderer hooks or chunk-rendering modifications**. Bedrock's normal entity and chunk rendering paths are left intact. The existing GL state-call cache only skips redundant graphics-state binding calls; it does not skip entity or block rendering.
+This build contains **no entity frustum culling**, **no chunk-material cache**, and **no replacement chunk renderer**. The optional native chunk-selector optimization uses Bedrock's own Perspective selector instead of its Manhattan selector on the exact supported game build. The GL state-call caches still only skip redundant graphics-state binding calls; they do not skip entity or block rendering.
 
 
 ## Sodium+ v1 hot-path changes
@@ -127,6 +139,6 @@ Android v1 skips the optional FPS overlay callback when that overlay is disabled
 
 ## Persistent settings
 
-The ARM64 LeviPack now bundles `config/config.json` and `config/config.schema.json` for LeviLauncher's Configure editor. At runtime, Sodium+ loads its typed config from the mod's config directory, creates the default config if it is missing, and saves each setting change. Settings include always-on supported GL skips, VSync control, and the optional FPS/GL-statistics overlay.
+The ARM64 LeviPack now bundles `config/config.json` and `config/config.schema.json` for LeviLauncher's Configure editor. At runtime, Sodium+ loads its typed config from the mod's config directory, creates the default config if it is missing, and saves each setting change. Settings include always-on supported GL skips, VSync control, FPS/GL-statistics overlay options, independent native chunk and beacon culling, and optional terrain-atlas downscaling.
 
 The in-game Mod Menu remains usable if config loading fails; Sodium+ logs a warning if it cannot load or save the settings file. Changes to automatic optimization are recalculated from detected hardware when the mod starts, while manual overrides are restored from the config.

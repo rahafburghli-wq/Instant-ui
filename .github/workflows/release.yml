@@ -74,7 +74,7 @@ jobs:
         run: |
           set -euo pipefail
           SO="build/bedrock-sodium-arm64/out/arm64-v8a/libbedrock_sodium.so"
-          PACK="build/bedrock-sodium-arm64/sodium-plus-2.0.1-arm64-v8a.levipack"
+          PACK="build/bedrock-sodium-arm64/sodium-plus-v1-arm64-v8a.levipack"
           test -s "$SO"
           test -s "$PACK"
           readelf -h "$SO" | tee /tmp/sodium-plus-elf.txt
@@ -90,6 +90,9 @@ jobs:
               "bedrock_sodium/manifest.json",
               "bedrock_sodium/libbedrock_sodium.so",
               "bedrock_sodium/icon.png",
+              "bedrock_sodium/config/config.json",
+              "bedrock_sodium/config/config.schema.json",
+              "bedrock_sodium/licenses/MIT-native-rendering-code.txt",
           }
           with zipfile.ZipFile(path) as archive:
               names = {name for name in archive.namelist() if not name.endswith("/")}
@@ -98,21 +101,21 @@ jobs:
               assert manifest["type"] == "preload-native"
               assert manifest["name"] == "Sodium+"
               assert manifest["icon"] == "icon.png"
-              assert manifest["version"] == "2.0.1", manifest["version"]
+              assert manifest["version"] == "1.0.4", manifest["version"]
               assert manifest["entry"] == "libbedrock_sodium.so"
               patterns = manifest["minecraft_versions"]
-              assert patterns == ["1.26.70*"], patterns
+              assert patterns == ["1.26.7*"], patterns
               prefix = patterns[0][:-1] if patterns[0].endswith("*") else patterns[0]
               assert "1.26.70".startswith(prefix)
               assert "1.26.70.0".startswith(prefix)
               assert "1.26.70.0-XIAOMI".startswith(prefix)
-              assert not "1.26.71".startswith(prefix)
+              assert "1.26.71".startswith(prefix)
           PY
       - name: Upload LeviPack
         uses: actions/upload-artifact@v4
         with:
-          name: Sodium-Plus-2.0.1-arm64-v8a
-          path: build/bedrock-sodium-arm64/sodium-plus-2.0.1-arm64-v8a.levipack
+          name: Sodium-Plus-1.0.4-arm64-v8a
+          path: build/bedrock-sodium-arm64/sodium-plus-v1-arm64-v8a.levipack
           if-no-files-found: error
           retention-days: 7
 
@@ -207,20 +210,20 @@ jobs:
       - name: Download Sodium+ artifact
         uses: actions/download-artifact@v4
         with:
-          name: Sodium-Plus-2.0.1-arm64-v8a
+          name: Sodium-Plus-1.0.4-arm64-v8a
           path: release-assets
       - name: Verify all release assets
         shell: bash
         run: |
           set -euo pipefail
           test -s release-assets/InstantUI-Bedrock-1.26.70.mcpack
-          test -s release-assets/sodium-plus-2.0.1-arm64-v8a.levipack
+          test -s release-assets/sodium-plus-v1-arm64-v8a.levipack
           ls -lh release-assets
       - name: Publish GitHub release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: sodium-plus-2.0.1-bedrock-1.26.70
-          name: Sodium+ 2.0.1 — Bedrock 1.26.70
+          tag_name: v4.1.0
+          name: Sodium+ v4.1.0 — Bedrock 1.26.70 / 1.26.71
           target_commitish: main
           draft: false
           prerelease: false
@@ -228,24 +231,24 @@ jobs:
           overwrite_files: true
           files: |
             release-assets/InstantUI-Bedrock-1.26.70.mcpack
-            release-assets/sodium-plus-2.0.1-arm64-v8a.levipack
+            release-assets/sodium-plus-v1-arm64-v8a.levipack
           body: |
-            ## Sodium+ 2.0.1 for Minecraft Bedrock 1.26.70
+            ## Sodium+ v4.1.0 for Minecraft Bedrock
 
-            This release includes two installable files:
+            This Android release adds three native rendering options alongside the existing graphics-state optimizations:
 
-            - Sodium+ ARM64 LeviPack — Android device-aware maximum-FPS profile, optional program, texture, array-buffer, vertex-array and framebuffer binding caches, editable manual settings, and the green Sodium+ icon.
-            - Instant UI mcpack — zeros supported screen/container transition timings and the loading-bar animation timing.
+            - **Native Chunk Culling:** uses Bedrock's Perspective chunk selector in place of its Manhattan selector on the exact verified Bedrock 1.26.70 build.
+            - **Beacon Culling:** skips verified distant beacon-beam segments beyond 16 horizontal blocks.
+            - **Terrain Atlas Downscaling:** optional and OFF by default; may reduce terrain texture memory use and can also reduce texture quality. It verifies the rebuilt atlas and restores the original budget if checks fail.
+
+            The native hooks remain inactive on Bedrock 1.26.71, unknown game builds, and when Arke is detected. Existing graphics-state caches remain available under their existing compatibility checks. No custom entity-visibility system or render-distance change is included.
+
+            The release also includes the Instant UI mcpack, which removes supported screen/container transition delays and loading-bar animation timing. It does not speed up world generation, networking, resource downloads or game startup.
 
             ### Install
-            1. Import the .levipack from LeviLauncher's Mods page.
-            2. Enable Sodium+ and check its Automatic optimization category.
-            3. Import the .mcpack into Minecraft and activate it in Global Resources.
+            1. Import the Android ARM64 LeviPack from LeviLauncher's Mods page.
+            2. Enable Sodium+ and check the Native rendering support status in Graphics optimizations.
+            3. Leave Terrain Atlas Downscaling OFF initially; test it separately if you want to compare memory and texture quality.
+            4. Import the Instant UI mcpack into Minecraft and activate it in Global Resources.
 
-            The GL state caches are experimental and skip only duplicate binding calls after tracking the current context and object deletions. Disable a cache if you experience rendering glitches. The resource pack removes supported UI animation delays; it does not speed up world generation, networking or game startup.
-
-            Restored from the Sodium+ source immediately before the entity and block-entity render-distance slider work. The later FrameGen, terrain LOD/fog, adaptive RAM/stutter guard and Android performance-hint experiments are not included.
-
-            The separate Instant Inventory 0.1.3 build remains pinned to Bedrock 1.26.66 and is not included in this 1.26.70 release.
-
-            Built for Android ARM64 and Bedrock 1.26.70.
+            Built for Android ARM64. Existing Windows package behavior is unchanged.

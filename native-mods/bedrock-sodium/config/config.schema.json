@@ -114,6 +114,24 @@
       "description": "Skip repeated OpenGL framebuffer binds when the cache is available and safe.",
       "type": "boolean",
       "default": true
+    },
+    "native_chunk_culling": {
+      "title": "Native Chunk Culling",
+      "description": "Use Bedrock's Perspective chunk selector instead of its Manhattan selector on the exact verified game build.",
+      "type": "boolean",
+      "default": true
+    },
+    "beacon_culling": {
+      "title": "Beacon Culling",
+      "description": "Skip verified distant beacon beam segments beyond 16 horizontal blocks on the exact verified game build.",
+      "type": "boolean",
+      "default": true
+    },
+    "terrain_atlas_downscale": {
+      "title": "Terrain Atlas Downscaling",
+      "description": "Experimental optional terrain-atlas memory reduction. May lower texture quality and requires an atlas rebuild; disabled by default.",
+      "type": "boolean",
+      "default": false
     }
   },
   "required": [
