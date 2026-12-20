@@ -4,7 +4,7 @@
 
 namespace bedrock_sodium::native_render {
 
-bool install(bool) { return false; }
+bool install(bool, bool) { return false; }
 
 void configure(bool, bool, bool, bool, bool) {}
 
