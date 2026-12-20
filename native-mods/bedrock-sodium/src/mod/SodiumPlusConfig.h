@@ -26,9 +26,6 @@ struct SodiumPlusConfig {
     bool vertex_array_bind_cache = true;
     bool manual_framebuffer_cache_override = false;
     bool framebuffer_bind_cache = true;
-    bool native_chunk_culling = true;
-    bool beacon_culling = true;
-    bool terrain_atlas_downscale = false;
 };
 
 } // namespace bedrock_sodium
@@ -77,12 +74,6 @@ template <> struct Schema<bedrock_sodium::SodiumPlusConfig> {
             return {"Manual Framebuffer Cache Override", "Legacy setting; ignored because the Framebuffer Bind Cache is locked ON."};
         if (name == "framebuffer_bind_cache")
             return {"Framebuffer Bind Cache", "Skip repeated OpenGL framebuffer binds when the cache is available and safe."};
-        if (name == "native_chunk_culling")
-            return {"Native Chunk Culling", "Use Bedrock's Perspective chunk selector instead of its Manhattan selector on the exact verified game build."};
-        if (name == "beacon_culling")
-            return {"Beacon Culling", "Skip verified distant beacon beam segments beyond 16 horizontal blocks on the exact verified game build."};
-        if (name == "terrain_atlas_downscale")
-            return {"Terrain Atlas Downscaling", "Experimental optional terrain-atlas memory reduction. May lower texture quality and requires an atlas rebuild; disabled by default."};
         return {};
     }
 };
