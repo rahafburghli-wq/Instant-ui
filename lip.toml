@@ -4,7 +4,7 @@ version = "4.4.0"
 
 [info]
 name = "Sodium+"
-description = "Sodium+ v1: always-on supported Android GL skips, safe Arke compatibility, and Windows x64 LeviLamina package."
+description = "Sodium+ v4.4.0: Catalyst-aware Android OpenGL optimizations, resource-churn fixes, and Windows x64 LeviLamina package."
 tags = ["optimization", "utility"]
 logo = "https://raw.githubusercontent.com/rahafburghli-wq/Instant-ui/v4.4.0/native-mods/bedrock-sodium/icon.png"
 
