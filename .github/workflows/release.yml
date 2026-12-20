@@ -101,7 +101,7 @@ jobs:
               assert manifest["type"] == "preload-native"
               assert manifest["name"] == "Sodium+"
               assert manifest["icon"] == "icon.png"
-              assert manifest["version"] == "1.0.4", manifest["version"]
+              assert manifest["version"] == "1.0.5", manifest["version"]
               assert manifest["entry"] == "libbedrock_sodium.so"
               patterns = manifest["minecraft_versions"]
               assert patterns == ["1.26.7*"], patterns
@@ -114,7 +114,7 @@ jobs:
       - name: Upload LeviPack
         uses: actions/upload-artifact@v4
         with:
-          name: Sodium-Plus-1.0.4-arm64-v8a
+          name: Sodium-Plus-1.0.5-arm64-v8a
           path: build/bedrock-sodium-arm64/sodium-plus-v1-arm64-v8a.levipack
           if-no-files-found: error
           retention-days: 7
@@ -222,8 +222,8 @@ jobs:
       - name: Publish GitHub release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v4.1.0
-          name: Sodium+ v4.1.0 — Bedrock 1.26.70 / 1.26.71
+          tag_name: v4.2.0-android-manual
+          name: Sodium+ v4.2.0 Android — Gameplay frame-stability improvements
           target_commitish: main
           draft: false
           prerelease: false
@@ -233,22 +233,17 @@ jobs:
             release-assets/InstantUI-Bedrock-1.26.70.mcpack
             release-assets/sodium-plus-v1-arm64-v8a.levipack
           body: |
-            ## Sodium+ v4.1.0 for Minecraft Bedrock
+            ## Sodium+ v4.2.0 — Android package
 
-            This Android release adds three native rendering options alongside the existing graphics-state optimizations:
+            This Android ARM64 package supports Bedrock 1.26.70 and 1.26.71 for the existing graphics-state optimizations. It adds a gameplay resource-churn improvement: small texture-deletion batches now invalidate only cached texture-unit entries that contain deleted names, preserving unrelated terrain, held-item and UI bindings.
 
-            - **Native Chunk Culling:** uses Bedrock's Perspective chunk selector in place of its Manhattan selector on the exact verified Bedrock 1.26.70 build.
-            - **Beacon Culling:** skips verified distant beacon-beam segments beyond 16 horizontal blocks.
-            - **Terrain Atlas Downscaling:** optional and OFF by default; may reduce terrain texture memory use and can also reduce texture quality. It verifies the rebuilt atlas and restores the original budget if checks fail.
+            It also includes the existing native chunk-selector and beacon optimizations on the exact supported Bedrock 1.26.70 build, plus optional terrain-atlas downscaling (OFF by default; texture quality may be reduced when enabled). Build-specific hooks activate only when the game build identifier and required code signatures match.
 
-            The native hooks remain inactive on Bedrock 1.26.71, unknown game builds, and when Arke is detected. Existing graphics-state caches remain available under their existing compatibility checks. No custom entity-visibility system or render-distance change is included.
-
-            The release also includes the Instant UI mcpack, which removes supported screen/container transition delays and loading-bar animation timing. It does not speed up world generation, networking, resource downloads or game startup.
+            The release includes the Instant UI mcpack, which removes supported screen/container transition delays and loading-bar animation timing. It does not speed up world generation, networking, resource downloads or game startup.
 
             ### Install
             1. Import the Android ARM64 LeviPack from LeviLauncher's Mods page.
-            2. Enable Sodium+ and check the Native rendering support status in Graphics optimizations.
-            3. Leave Terrain Atlas Downscaling OFF initially; test it separately if you want to compare memory and texture quality.
-            4. Import the Instant UI mcpack into Minecraft and activate it in Global Resources.
+            2. Enable Sodium+ and check Native Rendering Support in Graphics optimizations.
+            3. Import the Instant UI mcpack into Minecraft and activate it in Global Resources.
 
-            Built for Android ARM64. Existing Windows package behavior is unchanged.
+            This manual workflow publishes the Android package and Instant UI only; the combined v4.2.0 release contains the Android and Windows packages.
