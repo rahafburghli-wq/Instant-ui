@@ -27,6 +27,16 @@ Device tier now controls VSync behaviour only; it does not turn supported GL ski
 
 These caches are experimental optimizations of redundant state-setting calls, not a replacement for Bedrock's renderer. A GL call being skipped does not guarantee an FPS gain on every world or driver.
 
+## Gameplay resource churn
+
+Moving through the world and switching held items can trigger short-lived texture deletion while the renderer is still using many unrelated terrain, item and UI textures. Previously, every texture deletion cleared the whole 64-unit texture-binding validity table on the render thread.
+
+For small deletion batches (up to four names), Sodium+ now checks the cached texture-unit/target entries and invalidates only slots that contain one of the deleted names. Unrelated cached bindings stay valid, so the next draw burst can continue skipping their redundant binds. Large deletion batches retain the conservative fixed-size clear. Other shared-context threads still use the global deletion epoch and conservatively invalidate their own tables when they next access the cache.
+
+The steady-state bind path is unchanged: it still performs no per-unit deletion-epoch checks. The extra scan occurs only in the less frequent texture-deletion hook and is bounded by the device-reported texture-unit count. The CodSpeed suite includes a resource-churn benchmark with eight stable texture units plus a repeatedly retired texture; it checks that only the retired binding is forwarded again.
+
+This reduces avoidable GL rebinding after small resource-retirement bursts. It does not make chunk generation, entity updates or GPU rendering free, and it cannot guarantee that moving gameplay will hold the same peak FPS as standing still.
+
 ## Native rendering optimizations
 
 The Android build includes three additional native rendering controls. These use an exact Bedrock 1.26.70 build identifier plus independent code and call-site signature checks. They remain inactive on Bedrock 1.26.71, unknown builds, and whenever Arke is detected. A successful package build alone does not prove these features are active on a device; check the native rendering status shown in the mod settings.
@@ -124,7 +134,8 @@ What they measure:
 - `BM_FrameTrace[caches_on|caches_off]`: one synthetic frame (about 15,750 state calls: world passes plus a HUD pass) replayed through the detours, then `eglSwapBuffers`.
 - `BM_UseProgram`, `BM_ActiveTexture`, `BM_BindTexture`, `BM_BindArrayBuffer`, `BM_BindVertexArray`, `BM_BindFramebuffer`: 4,096 calls of one detour, with every call `redundant` (skipped by the cache) or `changing` (forwarded to the driver).
 - `BM_BindTexturePassthrough`: the cost of a detour when its cache is off.
-- `BM_ContextSwitchRebind`, `BM_DeleteTexturesRebind`: cache invalidation after `eglMakeCurrent` and `glDeleteTextures`, including the `glGetIntegerv` re-queries.
+- `BM_ContextSwitchRebind`, `BM_DeleteTexturesRebind`: cache invalidation after `eglMakeCurrent` and `glDeleteTextures`, including cross-context state refresh.
+- `BM_TextureChurnPreserveStableBindings`: moving-gameplay resource churn with eight stable item/atlas/UI texture units and one repeatedly deleted texture; verifies that unrelated binds stay cached while the deleted binding is forwarded again.
 - `BM_DeleteBuffersBulk`, `BM_DeleteVertexArraysBulk`, `BM_DeleteFramebuffersBulk`: hook cost for deletion batches of 1, 64, 1,024 and 16,384 object names, guarding against linear scans on world-resource cleanup.
 - `BM_EnableDisable`: cost of redundant and changing capability toggles through the new non-indexed state cache.
 
