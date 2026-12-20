@@ -3,6 +3,8 @@
 #include <array>
 #include <atomic>
 #include <cstddef>
+#include <cmath>
+#include <initializer_list>
 #include <cstdint>
 #include <cstring>
 #include <limits>
@@ -145,8 +147,9 @@ int inspectGameImage(dl_phdr_info *info, std::size_t, void *opaque) {
 }
 
 bool readInstruction(const GameImage &image, uintptr_t address, uint32_t &value) noexcept {
-    return image.isExecutable(address, sizeof(value)) &&
-           readMemory(reinterpret_cast<const void *>(address), 0, value);
+    if (!image.isExecutable(address, sizeof(value))) return false;
+    std::memcpy(&value, reinterpret_cast<const void *>(address), sizeof(value));
+    return true;
 }
 
 template <std::size_t N>
@@ -272,7 +275,6 @@ bool installChunkCulling() {
         !gImage.isExecutable(second, 0x1c0) ||
         !gImage.isExecutable(factoryAddress, 0x588)) return false;
 
-    if (readInstruction(gImage, first + 0x7c, *new uint32_t{}) == false) return false;
     uint32_t firstRole = 0, secondRole = 0, firstContext = 0, secondContext = 0;
     if (!readInstruction(gImage, first + 0x7c, firstRole) ||
         !readInstruction(gImage, second + 0x7c, secondRole) ||
@@ -697,15 +699,12 @@ bool installTerrainAtlasDownscaling() {
 }
 
 bool gInstalled{};
-bool gArkeGuard{};
 
 } // namespace
 
 bool install(bool arkeDetected) {
     if (gInstalled) return gImage.buildIdMatches;
     gInstalled = true;
-    gArkeGuard = arkeDetected;
-
     if (arkeDetected) {
         gStatus = "Paused: shader renderer detected; native rendering hooks were not installed.";
         return false;
