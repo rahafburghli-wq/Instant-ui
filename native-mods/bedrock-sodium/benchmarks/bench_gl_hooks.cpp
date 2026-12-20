@@ -39,6 +39,7 @@ struct FakeGlState {
     GLuint drawFramebuffer{};
     GLuint readFramebuffer{};
     std::uint64_t driverCalls{};
+    std::uint64_t textureBindCalls{};
     std::uint64_t stateQueries{};
 };
 FakeGlState gGl;
@@ -71,6 +72,7 @@ void fakeActiveTexture(GLenum texture) {
 }
 void fakeBindTexture(GLenum, GLuint texture) {
     ++gGl.driverCalls;
+    ++gGl.textureBindCalls;
     gGl.texture = texture;
 }
 void fakeBindBuffer(GLenum target, GLuint buffer) {
@@ -399,8 +401,9 @@ static void BM_ContextSwitchRebind(benchmark::State &state) {
 }
 BENCHMARK(BM_ContextSwitchRebind);
 
-// Texture streaming: each glDeleteTextures advances the texture epoch and resets
-// the 64-unit texture cache before the next bind, without flushing other categories.
+// Texture streaming: each small glDeleteTextures batch advances the shared
+// texture epoch. The render thread should invalidate only the deleted binding,
+// while preserving unaffected item, atlas and HUD texture bindings.
 static void BM_DeleteTexturesRebind(benchmark::State &state) {
     installFakeDriver(true);
     constexpr int kDeletes = 256;
@@ -417,6 +420,83 @@ static void BM_DeleteTexturesRebind(benchmark::State &state) {
     }
 }
 BENCHMARK(BM_DeleteTexturesRebind);
+
+// Models a moving-gameplay resource churn burst: stable world/item/UI textures
+// remain bound on several texture units while a transient streamed texture is
+// repeatedly deleted and rebound. A correct targeted invalidation forwards
+// only the deleted texture's bind; unrelated cached bindings remain hot.
+static void BM_TextureChurnPreserveStableBindings(benchmark::State &state) {
+    installFakeDriver(true);
+    constexpr GLuint deleted = 900;
+    constexpr int kStableUnits = 8;
+
+    for (int unit = 0; unit < kStableUnits; ++unit) {
+        sodium::activeTextureDetour(GL_TEXTURE0 + static_cast<GLenum>(unit));
+        sodium::bindTextureDetour(GL_TEXTURE_2D, static_cast<GLuint>(100 + unit));
+    }
+    sodium::activeTextureDetour(GL_TEXTURE0 + kStableUnits);
+    sodium::bindTextureDetour(GL_TEXTURE_2D, deleted);
+
+    for (auto _ : state) {
+        const std::uint64_t before = gGl.textureBindCalls;
+        sodium::deleteTexturesDetour(1, &deleted);
+
+        for (int unit = 0; unit < kStableUnits; ++unit) {
+            sodium::activeTextureDetour(GL_TEXTURE0 + static_cast<GLenum>(unit));
+            sodium::bindTextureDetour(GL_TEXTURE_2D, static_cast<GLuint>(100 + unit));
+        }
+
+        sodium::activeTextureDetour(GL_TEXTURE0 + kStableUnits);
+        sodium::bindTextureDetour(GL_TEXTURE_2D, deleted);
+        const std::uint64_t forwarded = gGl.textureBindCalls - before;
+        if (forwarded != 1) {
+            state.SkipWithError("Texture deletion invalidated an unrelated binding or retained the deleted binding.");
+            break;
+        }
+        benchmark::DoNotOptimize(&gGl.textureBindCalls);
+    }
+}
+BENCHMARK(BM_TextureChurnPreserveStableBindings);
+
+// Models held-item switching while world and UI textures remain stable:
+// only the item texture unit changes, while the terrain atlas, lightmap and
+// UI texture bindings should remain cached across each switch.
+static void BM_ItemSwitchKeepsWorldBindingsWarm(benchmark::State &state) {
+    installFakeDriver(true);
+
+    sodium::activeTextureDetour(GL_TEXTURE0);
+    sodium::bindTextureDetour(GL_TEXTURE_2D, 2);  // terrain atlas
+    sodium::activeTextureDetour(GL_TEXTURE0 + 1);
+    sodium::bindTextureDetour(GL_TEXTURE_2D, 1);  // lightmap
+    sodium::activeTextureDetour(GL_TEXTURE0 + 2);
+    sodium::bindTextureDetour(GL_TEXTURE_2D, 300); // current held item
+    sodium::activeTextureDetour(GL_TEXTURE0 + 3);
+    sodium::bindTextureDetour(GL_TEXTURE_2D, 4);  // HUD/UI
+
+    GLuint nextItemTexture = 301;
+    for (auto _ : state) {
+        const std::uint64_t before = gGl.textureBindCalls;
+
+        sodium::activeTextureDetour(GL_TEXTURE0 + 2);
+        sodium::bindTextureDetour(GL_TEXTURE_2D, nextItemTexture);
+        nextItemTexture = nextItemTexture == 301 ? 300 : 301;
+
+        sodium::activeTextureDetour(GL_TEXTURE0);
+        sodium::bindTextureDetour(GL_TEXTURE_2D, 2);
+        sodium::activeTextureDetour(GL_TEXTURE0 + 1);
+        sodium::bindTextureDetour(GL_TEXTURE_2D, 1);
+        sodium::activeTextureDetour(GL_TEXTURE0 + 3);
+        sodium::bindTextureDetour(GL_TEXTURE_2D, 4);
+
+        const std::uint64_t forwarded = gGl.textureBindCalls - before;
+        if (forwarded != 1) {
+            state.SkipWithError("Switching the held-item texture also forwarded an unchanged world or UI texture bind.");
+            break;
+        }
+        benchmark::DoNotOptimize(&gGl.textureBindCalls);
+    }
+}
+BENCHMARK(BM_ItemSwitchKeepsWorldBindingsWarm);
 
 // Bulk resource retirement can happen after the player has moved through many
 // chunks. These cases make the extra hook work visible as deletion batches grow.

@@ -566,11 +566,30 @@ void deleteTexturesDetour(GLsizei count, const GLuint *textures) {
     const std::uint64_t epoch =
         gTextureCacheEpoch.fetch_add(1, std::memory_order_acq_rel) + 1;
 
-    // Texture cleanup is much less frequent than texture binds. Clear this
-    // fixed-size TLS validity table here so the normal bind path stays lean.
-    // Other GL cache categories and active-unit metadata stay untouched.
+    // Chunk streaming and item/resource changes can retire small groups of
+    // textures while many unrelated atlas, UI and item bindings remain hot.
+    // Invalidate only cache entries that actually refer to a deleted name.
+    // This work is bounded by the device's reported texture-unit limit and the
+    // small-delete cap; large retirement batches retain the fixed-size clear.
+    // Other shared-context threads observe the global epoch and conservatively
+    // clear their own tables the next time they use the texture cache.
     if (!tTextureCache.contextValid || tTextureCache.context != context) return;
-    for (auto &unit : tTextureCache.valid) unit.fill(false);
+
+    if (count <= kMaxScannedDeleteBatch) {
+        const auto unitCount = static_cast<std::size_t>(std::clamp(
+            tTextureCache.maxUnits, 0, static_cast<GLint>(kTextureUnitCacheSize)));
+        for (std::size_t unit = 0; unit < unitCount; ++unit) {
+            for (std::size_t target = 0; target < kTextureTargetCacheCount; ++target) {
+                if (tTextureCache.valid[unit][target] &&
+                    containsDeletedObject(count, textures,
+                        tTextureCache.bindings[unit][target])) {
+                    tTextureCache.valid[unit][target] = false;
+                }
+            }
+        }
+    } else {
+        for (auto &unit : tTextureCache.valid) unit.fill(false);
+    }
     tTextureCache.epoch = epoch;
 }
 

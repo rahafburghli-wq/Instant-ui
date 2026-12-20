@@ -21,6 +21,8 @@ This changes UI animation timing only. It does not shorten world loading, networ
 - **Android ARM64:** LeviLauncher native preloader for Bedrock 1.26.70 and 1.26.71 (`1.26.7*` manifest prefix), packaged as a `.levipack`; LeviMC also receives a matching `.mcmod` catalog package.
 - **Windows x64:** LeviLamina 26.60.x / Minecraft client 1.26.60.5, packaged as a ZIP with its own `icon.png` and manifest icon entry.
 - Android avoids per-texture-bind epoch checks on the steady-state GL path; texture-cache invalidation is paid on the rarer cleanup path. The optional FPS overlay callback is also bypassed when the overlay is off.
+- **Gameplay resource churn:** small texture-deletion batches now invalidate only the cached texture-unit slots that contain deleted names. Unrelated terrain, item and UI bindings remain cached during chunk/resource cleanup; large deletion batches and other shared contexts retain conservative invalidation.
+- New CodSpeed workloads model repeated resource deletion during chunk/resource churn and held-item switching while terrain, lightmap and UI texture units remain stable.
 - Windows is included in the v1 release and rebuilt with matching package metadata; its renderer implementation is unchanged in this update.
 - The Windows FPS/frame-time overlay remains available for verification; diagnostic state-call counters are opt-in and off by default.
 - GL resource deletion now invalidates only the matching resource cache category; texture deletion preserves already-known texture-unit metadata instead of forcing a full cache reset.
@@ -31,7 +33,7 @@ Sodium+ v1 contains **no entity frustum culling**, **no chunk-material cache**, 
 
 ### Performance expectations
 
-The Android v1.0.1 hot-path fix removes a per-bind epoch check from the frequently called texture-binding hook and keeps fixed-size invalidation on the rarer texture-deletion path. This change does not overclock the phone, bypass thermal limits, or guarantee a particular FPS uplift. Apps such as YouTube can compete with Minecraft for system memory, CPU scheduling and GPU/video resources, so an in-game comparison needs to use the same background-app state.
+The Android v1.0.1 hot-path fix removes a per-bind epoch check from the frequently called texture-binding hook. The v1.0.5 gameplay resource-churn fix also preserves unaffected texture bindings across small deletion batches, reducing avoidable rebinds after item/resource changes and chunk cleanup. These changes target extra renderer overhead; they do not shorten chunk generation or entity updates, overclock the phone, bypass thermal limits, or guarantee a particular FPS uplift. Apps such as YouTube can compete with Minecraft for system memory, CPU scheduling and GPU/video resources, so an in-game comparison needs to use the same background-app state.
 
 ### Benchmarks
 
