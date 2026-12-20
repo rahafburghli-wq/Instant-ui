@@ -1,5 +1,6 @@
 #include "optimizer/NativeRenderOptimizations.h"
 
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <cstddef>
@@ -764,9 +765,9 @@ bool install(bool arkeDetected) {
 void configure(bool moduleEnabled, bool arkeDetected,
                bool chunkCulling, bool beaconCulling,
                bool terrainAtlasDownscale) {
-    const bool runtime = moduleEnabled && !arkeDetected && gImage.buildIdMatches;
     if (!gInstalled && moduleEnabled && !arkeDetected) install(false);
-    gRuntimeEnabled.store(runtime && gImage.buildIdMatches, std::memory_order_release);
+    const bool runtime = moduleEnabled && !arkeDetected && gImage.buildIdMatches;
+    gRuntimeEnabled.store(runtime, std::memory_order_release);
     gChunkRequested.store(chunkCulling, std::memory_order_relaxed);
     gBeaconRequested.store(beaconCulling, std::memory_order_relaxed);
     gTerrainRequested.store(terrainAtlasDownscale, std::memory_order_relaxed);
