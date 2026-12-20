@@ -108,13 +108,13 @@ jobs:
             - Automatic profile scans manufacturer/model, SoC, RAM and CPU cores.
             - Shared EGL/OpenGL ES state caches skip redundant program, active-texture/texture, array-buffer, vertex-array and framebuffer state calls. These can reduce setup overhead in HUD/menu rendering as well as world rendering.
             - Optional FPS/frame-time overlay and GL skipped-call counters; both are off by default.
-            - Arke detection disables the GL caches for renderer compatibility.
+            - The GL caches activate only after their supported initialization checks pass.
 
             ### Windows GDK
             - Automatic profile scans total physical RAM and logical processor count.
             - Shared D3D12 state caches skip redundant pipeline/root-signature, primitive topology, viewport, scissor, blend-factor, stencil-reference and descriptor-heap calls.
             - Optional FPS/frame-time overlay and D3D12 skipped-call counters; both are off by default.
-            - Arke detection disables D3D12 state caches for renderer compatibility.
+            - The D3D12 state caches activate only after their supported initialization checks pass.
             - Windows options are edited in `config.ini` beside the DLL.
 
             **Rendering exclusions:** No entity frustum culling, no chunk-material cache, and no chunk-renderer hooks are included. Normal Bedrock entity, block-entity, and chunk rendering remain unchanged.
