@@ -38,6 +38,7 @@ add_executable(bench_gl_hooks
     bench_gl_hooks.cpp
     "${SODIUM_SRC}/mod/BedrockSodium.cpp"
     "${SODIUM_SRC}/optimizer/DeviceProfile.cpp"
+    native_render_stubs.cpp
 )
 target_include_directories(bench_gl_hooks PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/host_stubs"
