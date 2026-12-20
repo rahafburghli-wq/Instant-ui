@@ -10,10 +10,12 @@
 #include <array>
 #include <atomic>
 #include <chrono>
+#include <cctype>
 #include <cstdint>
 #include <cstdio>
 #include <dlfcn.h>
 #include <filesystem>
+#include <fstream>
 #include <limits>
 #include <mutex>
 #include <optional>
@@ -55,6 +57,8 @@ std::atomic<bool> gShowFps{false};
 std::atomic<bool> gShowGlStats{false};
 std::atomic<int> gHudRefreshMs{500};
 std::atomic<bool> gArkeDetected{false};
+std::atomic<bool> gCatalystDetected{false};
+std::atomic<bool> gAmpereLiteDetected{false};
 std::atomic<bool> gNativeChunkCulling{true};
 std::atomic<bool> gBeaconCulling{true};
 std::atomic<bool> gTerrainAtlasDownscale{false};
@@ -98,6 +102,72 @@ struct TextureDeletionEvent {
 };
 std::mutex gTextureDeletionHistoryMutex;
 std::array<TextureDeletionEvent, kTextureDeletionHistorySize> gTextureDeletionHistory{};
+
+std::string normalizeModFingerprint(std::string_view text) {
+    std::string normalized;
+    normalized.reserve(text.size());
+    for (unsigned char ch : text) {
+        if (std::isalnum(ch)) normalized.push_back(static_cast<char>(std::tolower(ch)));
+    }
+    return normalized;
+}
+
+struct ExternalPerformanceMods {
+    bool catalyst{};
+    bool ampereLite{};
+};
+
+ExternalPerformanceMods detectExternalPerformanceMods(
+    const std::filesystem::path &modsDirectory) {
+    ExternalPerformanceMods detected;
+    std::error_code directoryError;
+    std::filesystem::directory_iterator it(modsDirectory, directoryError);
+    const std::filesystem::directory_iterator end;
+    while (!directoryError && it != end) {
+        const auto entry = *it;
+        std::error_code entryError;
+        if (entry.is_directory(entryError) && !entryError) {
+            std::string fingerprint =
+                normalizeModFingerprint(entry.path().filename().string());
+
+            // Read only a small manifest header. This works even when a
+            // package folder uses a generated ID instead of its display name.
+            std::error_code sizeError;
+            const auto manifestPath = entry.path() / "manifest.json";
+            const auto manifestSize = std::filesystem::file_size(manifestPath, sizeError);
+            if (!sizeError && manifestSize > 0 && manifestSize <= 32768) {
+                std::ifstream manifest(manifestPath, std::ios::binary);
+                if (manifest) {
+                    std::string contents;
+                    contents.reserve(static_cast<std::size_t>(manifestSize));
+                    std::string line;
+                    while (contents.size() < 32768 && std::getline(manifest, line)) {
+                        contents.append(line);
+                        contents.push_back(' ');
+                    }
+                    fingerprint += normalizeModFingerprint(contents);
+                }
+            }
+
+            detected.catalyst = detected.catalyst ||
+                fingerprint.find("catalyst") != std::string::npos;
+            detected.ampereLite = detected.ampereLite ||
+                fingerprint.find("amperelite") != std::string::npos ||
+                (fingerprint.find("ampere") != std::string::npos &&
+                 fingerprint.find("lite") != std::string::npos);
+        }
+        it.increment(directoryError);
+    }
+    return detected;
+}
+
+bool nativeChunkCullingAllowed() noexcept {
+    // Catalyst already owns render-distance and visibility controls. Avoid
+    // replacing Bedrock's chunk selector underneath its renderer hooks.
+    return gNativeChunkCulling.load(std::memory_order_relaxed) &&
+           !gCatalystDetected.load(std::memory_order_relaxed);
+}
+
 SodiumPlusConfig configSnapshotFromRuntime() {
     SodiumPlusConfig config;
     config.auto_optimize = gAutoOptimize.load(std::memory_order_relaxed);
@@ -359,7 +429,8 @@ EGLBoolean swapBuffersDetour(EGLDisplay display, EGLSurface surface) {
 
     const bool moduleActive = gModuleEnabled.load(std::memory_order_relaxed);
     const bool disableVsync = moduleActive &&
-        gDisableVsync.load(std::memory_order_relaxed);
+        gDisableVsync.load(std::memory_order_relaxed) &&
+        !gCatalystDetected.load(std::memory_order_relaxed);
     if (tHasRequestedSwapInterval && tIntervalDisplay == display &&
         tIntervalSurface == surface && gOriginalSwapInterval) {
         const EGLint wanted = disableVsync ? 0 : tRequestedSwapInterval;
@@ -393,7 +464,8 @@ EGLBoolean swapIntervalDetour(EGLDisplay display, EGLint interval) {
 
     const bool disableVsync =
         gModuleEnabled.load(std::memory_order_relaxed) &&
-        gDisableVsync.load(std::memory_order_relaxed);
+        gDisableVsync.load(std::memory_order_relaxed) &&
+        !gCatalystDetected.load(std::memory_order_relaxed);
     const EGLint wanted = disableVsync ? 0 : interval;
     const EGLBoolean result = original(display, wanted);
     if (result == EGL_TRUE) tAppliedSwapInterval = wanted;
@@ -969,7 +1041,7 @@ void linkProgramDetour(GLuint program) {
 void onModuleToggle(std::string_view, bool enabled) {
     gModuleEnabled.store(enabled, std::memory_order_relaxed);
     native_render::configure(enabled, gArkeDetected.load(std::memory_order_relaxed),
-        gNativeChunkCulling.load(std::memory_order_relaxed),
+        nativeChunkCullingAllowed(),
         gBeaconCulling.load(std::memory_order_relaxed),
         gTerrainAtlasDownscale.load(std::memory_order_relaxed));
     refreshActiveGlCacheMask();
@@ -998,7 +1070,8 @@ void applyAutomaticProfile() {
         gVertexArrayBindCache.store(true, std::memory_order_relaxed);
         gFramebufferBindCache.store(true, std::memory_order_relaxed);
         const bool maximumFps = profile.tier == optimizer::Tier::High;
-        if (!gManualVsyncOverride.load(std::memory_order_relaxed)) {
+        if (!gManualVsyncOverride.load(std::memory_order_relaxed) &&
+            !gCatalystDetected.load(std::memory_order_relaxed)) {
             // Preserve the Maximum FPS profile's uncapped presentation.
             // Users who prefer steadier display pacing can enable VSync
             // manually; avoid reducing the peak FPS by default.
@@ -1425,9 +1498,22 @@ bool BedrockSodiumMod::enable() {
         std::filesystem::exists(modsDirectory / "arke", filesystemError) &&
         !filesystemError;
     detail::gArkeDetected.store(arkeDetected, std::memory_order_relaxed);
+
+    const auto externalMods = detail::detectExternalPerformanceMods(modsDirectory);
+    detail::gCatalystDetected.store(externalMods.catalyst, std::memory_order_relaxed);
+    detail::gAmpereLiteDetected.store(externalMods.ampereLite, std::memory_order_relaxed);
+
     if (arkeDetected) {
         mSelf.getLogger().warn(
             "Arke detected: always-on skip preferences remain ON, but OpenGL ES state-cache execution is paused for shader compatibility");
+    }
+    if (externalMods.catalyst) {
+        mSelf.getLogger().info(
+            "Catalyst detected: Sodium+ yields VSync and native chunk-selector control to Catalyst; OpenGL state caches remain available");
+    }
+    if (externalMods.ampereLite) {
+        mSelf.getLogger().info(
+            "Ampere Lite detected: Sodium+ keeps its verified OpenGL state caches and does not override undocumented Ampere Lite settings");
     }
 
     const bool registered = pl::modmenu::ModuleBuilder(
@@ -1465,9 +1551,12 @@ bool BedrockSodiumMod::enable() {
         mSelf.getLogger().warn("GL program-bind cache unavailable; it remains safely disabled");
     }
 
-    mSelf.getLogger().info("Sodium+ enabled; EGL present hook: {}; Arke compatibility: {}",
-                           hooksReady ? "ready" : "unavailable",
-                           arkeDetected ? "active" : "not needed");
+    mSelf.getLogger().info(
+        "Sodium+ enabled; EGL present hook: {}; Arke compatibility: {}; Catalyst: {}; Ampere Lite: {}",
+        hooksReady ? "ready" : "unavailable",
+        arkeDetected ? "active" : "not needed",
+        externalMods.catalyst ? "detected (yielding controls)" : "not detected",
+        externalMods.ampereLite ? "detected" : "not detected");
     return true;
 }
 
