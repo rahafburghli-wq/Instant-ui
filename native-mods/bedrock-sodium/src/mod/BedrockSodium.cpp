@@ -493,39 +493,55 @@ void resetTextureCacheForCurrentContext() {
 
     if (sameContext && ((tTextureCache.epoch >> 32) == (epoch >> 32))) {
         // Deletions can happen on a loader/render worker that shares this EGL
-        // context. Replay its bounded journal here instead of flushing every
-        // texture unit on this thread. The common bind path still does one
-        // atomic epoch load and takes no lock unless a deletion actually occurred.
-        std::lock_guard<std::mutex> lock(gTextureDeletionHistoryMutex);
-        epoch = gTextureCacheEpoch.load(std::memory_order_acquire);
-        if ((tTextureCache.epoch >> 32) == (epoch >> 32)) {
-            const std::uint64_t missed = epoch - tTextureCache.epoch;
-            bool fullInvalidation = missed > kTextureDeletionHistorySize;
-            for (std::uint64_t next = tTextureCache.epoch + 1;
-                 !fullInvalidation && next <= epoch; ++next) {
-                const auto &event =
-                    gTextureDeletionHistory[next % kTextureDeletionHistorySize];
-                if (event.epoch != next || event.count == 0) {
-                    fullInvalidation = true;
-                    break;
+        // context. Copy the bounded journal while holding the publisher lock,
+        // then replay it after releasing the lock. This keeps cache repair from
+        // holding up worker threads while the render thread scans its bindings.
+        std::array<TextureDeletionEvent, kTextureDeletionHistorySize> replayEvents{};
+        std::size_t replayCount = 0;
+        bool fullInvalidation = false;
+        bool replayReady = false;
+        {
+            std::lock_guard<std::mutex> lock(gTextureDeletionHistoryMutex);
+            epoch = gTextureCacheEpoch.load(std::memory_order_acquire);
+            if ((tTextureCache.epoch >> 32) == (epoch >> 32)) {
+                const std::uint64_t missed = epoch - tTextureCache.epoch;
+                fullInvalidation = missed > kTextureDeletionHistorySize;
+                for (std::uint64_t next = tTextureCache.epoch + 1;
+                     !fullInvalidation && next <= epoch; ++next) {
+                    const auto &event =
+                        gTextureDeletionHistory[next % kTextureDeletionHistorySize];
+                    if (event.epoch != next || event.count == 0 ||
+                        event.count > kMaxScannedDeleteBatch) {
+                        fullInvalidation = true;
+                        break;
+                    }
+                    replayEvents[replayCount++] = event;
                 }
+                replayReady = true;
+            }
+        }
+
+        if (replayReady) {
+            if (fullInvalidation) {
+                for (auto &unit : tTextureCache.valid) unit.fill(false);
+            } else {
                 const auto unitCount = static_cast<std::size_t>(std::clamp(
                     tTextureCache.maxUnits, 0, static_cast<GLint>(kTextureUnitCacheSize)));
-                for (std::size_t unit = 0; unit < unitCount; ++unit) {
-                    for (std::size_t target = 0; target < kTextureTargetCacheCount; ++target) {
-                        if (!tTextureCache.valid[unit][target]) continue;
-                        const GLuint bound = tTextureCache.bindings[unit][target];
-                        for (std::uint8_t i = 0; i < event.count; ++i) {
-                            if (event.objects[i] != 0 && bound == event.objects[i]) {
-                                tTextureCache.valid[unit][target] = false;
-                                break;
+                for (std::size_t eventIndex = 0; eventIndex < replayCount; ++eventIndex) {
+                    const auto &event = replayEvents[eventIndex];
+                    for (std::size_t unit = 0; unit < unitCount; ++unit) {
+                        for (std::size_t target = 0; target < kTextureTargetCacheCount; ++target) {
+                            if (!tTextureCache.valid[unit][target]) continue;
+                            const GLuint bound = tTextureCache.bindings[unit][target];
+                            for (std::uint8_t i = 0; i < event.count; ++i) {
+                                if (event.objects[i] != 0 && bound == event.objects[i]) {
+                                    tTextureCache.valid[unit][target] = false;
+                                    break;
+                                }
                             }
                         }
                     }
                 }
-            }
-            if (fullInvalidation) {
-                for (auto &unit : tTextureCache.valid) unit.fill(false);
             }
             tTextureCache.epoch = epoch;
             return;
