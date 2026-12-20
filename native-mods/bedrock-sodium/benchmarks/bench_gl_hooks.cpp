@@ -453,10 +453,50 @@ static void BM_TextureChurnPreserveStableBindings(benchmark::State &state) {
             state.SkipWithError("Texture deletion invalidated an unrelated binding or retained the deleted binding.");
             break;
         }
-        benchmark::DoNotOptimize(forwarded);
+        benchmark::DoNotOptimize(&gGl.textureBindCalls);
     }
 }
 BENCHMARK(BM_TextureChurnPreserveStableBindings);
+
+// Models held-item switching while world and UI textures remain stable:
+// only the item texture unit changes, while the terrain atlas, lightmap and
+// UI texture bindings should remain cached across each switch.
+static void BM_ItemSwitchKeepsWorldBindingsWarm(benchmark::State &state) {
+    installFakeDriver(true);
+
+    sodium::activeTextureDetour(GL_TEXTURE0);
+    sodium::bindTextureDetour(GL_TEXTURE_2D, 2);  // terrain atlas
+    sodium::activeTextureDetour(GL_TEXTURE0 + 1);
+    sodium::bindTextureDetour(GL_TEXTURE_2D, 1);  // lightmap
+    sodium::activeTextureDetour(GL_TEXTURE0 + 2);
+    sodium::bindTextureDetour(GL_TEXTURE_2D, 300); // current held item
+    sodium::activeTextureDetour(GL_TEXTURE0 + 3);
+    sodium::bindTextureDetour(GL_TEXTURE_2D, 4);  // HUD/UI
+
+    GLuint nextItemTexture = 301;
+    for (auto _ : state) {
+        const std::uint64_t before = gGl.textureBindCalls;
+
+        sodium::activeTextureDetour(GL_TEXTURE0 + 2);
+        sodium::bindTextureDetour(GL_TEXTURE_2D, nextItemTexture);
+        nextItemTexture = nextItemTexture == 301 ? 300 : 301;
+
+        sodium::activeTextureDetour(GL_TEXTURE0);
+        sodium::bindTextureDetour(GL_TEXTURE_2D, 2);
+        sodium::activeTextureDetour(GL_TEXTURE0 + 1);
+        sodium::bindTextureDetour(GL_TEXTURE_2D, 1);
+        sodium::activeTextureDetour(GL_TEXTURE0 + 3);
+        sodium::bindTextureDetour(GL_TEXTURE_2D, 4);
+
+        const std::uint64_t forwarded = gGl.textureBindCalls - before;
+        if (forwarded != 1) {
+            state.SkipWithError("Switching the held-item texture also forwarded an unchanged world or UI texture bind.");
+            break;
+        }
+        benchmark::DoNotOptimize(&gGl.textureBindCalls);
+    }
+}
+BENCHMARK(BM_ItemSwitchKeepsWorldBindingsWarm);
 
 // Bulk resource retirement can happen after the player has moved through many
 // chunks. These cases make the extra hook work visible as deletion batches grow.
