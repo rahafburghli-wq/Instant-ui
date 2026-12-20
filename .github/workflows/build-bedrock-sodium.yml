@@ -92,7 +92,7 @@ jobs:
               assert manifest["type"] == "preload-native"
               assert manifest["name"] == "Sodium+"
               assert manifest["icon"] == "icon.png"
-              assert manifest["version"] == "1.0.5", manifest["version"]
+              assert manifest["version"] == "1.0.6", manifest["version"]
               assert manifest["entry"] == "libbedrock_sodium.so"
 
               # Validate the bundled icon as a real decodable PNG, not just a ZIP entry.

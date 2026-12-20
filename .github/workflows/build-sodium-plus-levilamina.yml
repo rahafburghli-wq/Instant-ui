@@ -99,7 +99,7 @@ jobs:
               manifest = json.loads(archive.read("bedrock_sodium/manifest.json"))
               assert manifest["type"] == "preload-native"
               assert manifest["name"] == "Sodium+"
-              assert manifest["version"] == "1.0.5", manifest["version"]
+              assert manifest["version"] == "1.0.6", manifest["version"]
               assert manifest["minecraft_versions"] == ["1.26.7*"]
               prefix = manifest["minecraft_versions"][0][:-1]
               assert "1.26.70".startswith(prefix)
@@ -149,7 +149,7 @@ jobs:
               assert packaged["name"] == "bedrock_sodium"
               assert packaged["display_name"] == "Sodium+"
               assert packaged["icon"] == "icon.png"
-              assert packaged["version"] == "1.0.5"
+              assert packaged["version"] == "1.0.6"
               assert archive.read("icon.png") == Path("native-mods/bedrock-sodium/icon.png").read_bytes()
           PY
 
@@ -311,9 +311,9 @@ jobs:
       - name: Publish combined release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v4.2.0
+          tag_name: v4.3.0
           target_commitish: ${{ github.sha }}
-          name: Sodium+ v4.2.0 — Gameplay frame-stability improvements
+          name: Sodium+ v4.3.0 — Shared-context gameplay frame stability
           make_latest: true
           draft: false
           prerelease: false
@@ -324,11 +324,11 @@ jobs:
             dist/android-catalog/sodium-plus-v1-android-arm64.mcmod
             dist/windows/sodium-plus-v1-windows-x64-levilamina.zip
           body: |
-            ## Sodium+ v4.2.0 — Android + Windows
+            ## Sodium+ v4.3.0 — Android + Windows
 
             **Android ARM64** supports Bedrock 1.26.70 and 1.26.71 for the existing graphics-state optimizations. This update targets frame-time overhead during movement, chunk/resource cleanup and item switching:
 
-            - **Gameplay resource-churn optimization:** small texture-deletion batches now invalidate only cached texture-unit entries that refer to deleted texture names. Unrelated terrain, held-item and UI texture bindings stay cached, reducing avoidable rebinds after resource changes.
+            - **Shared-context texture-cache fix:** small texture-deletion batches are recorded in a bounded journal and replayed by each renderer thread. Only bindings that reference deleted textures are invalidated; large batches and journal overruns use a safe full reset. This prevents worker-thread cleanup from flushing unrelated terrain, held-item and UI bindings on the render thread.
             - **Native Chunk Culling:** continues to use Bedrock's Perspective chunk selector instead of its Manhattan selector on the exact verified Bedrock 1.26.70 build.
             - **Beacon Culling:** skips verified distant beacon beam segments beyond 16 horizontal blocks.
             - **Terrain Atlas Downscaling:** optional and OFF by default. It requests a smaller terrain-atlas budget, checks the rebuilt atlas, and restores the original budget if validation fails. Texture quality may be reduced when enabled.
@@ -337,4 +337,4 @@ jobs:
 
             **Windows x64 LeviLamina** remains on its existing LeviLamina 26.60.x / Bedrock 1.26.60.5 target; its renderer behavior is unchanged.
 
-            CI builds and validates Android and Windows packages and runs a gameplay-style texture-churn benchmark. This optimization reduces avoidable GL rebinding; it does not eliminate chunk generation, entity updates or GPU rendering costs, and actual FPS/frame-time improvements still need testing in a moving world.
+            CI builds and validates Android and Windows packages and runs same-thread and cross-thread texture-churn regression benchmarks. This fix reduces avoidable cache resets; it does not eliminate chunk generation, entity updates or GPU rendering costs, and actual FPS/frame-time improvements still need testing in a moving world.

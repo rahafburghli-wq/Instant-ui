@@ -11,6 +11,8 @@
 cmake_minimum_required(VERSION 3.22)
 project(bedrock_sodium_benchmarks LANGUAGES CXX)
 
+find_package(Threads REQUIRED)
+
 include(FetchContent)
 
 set(CMAKE_CXX_STANDARD 20)
@@ -45,4 +47,4 @@ target_include_directories(bench_gl_hooks PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}"
     "${SODIUM_SRC}"
 )
-target_link_libraries(bench_gl_hooks PRIVATE benchmark::benchmark ${CMAKE_DL_LIBS})
+target_link_libraries(bench_gl_hooks PRIVATE benchmark::benchmark Threads::Threads ${CMAKE_DL_LIBS})

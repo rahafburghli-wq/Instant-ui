@@ -12,6 +12,7 @@
 #include <array>
 #include <cstdint>
 #include <vector>
+#include <thread>
 
 namespace sodium = bedrock_sodium::detail;
 
@@ -457,6 +458,48 @@ static void BM_TextureChurnPreserveStableBindings(benchmark::State &state) {
     }
 }
 BENCHMARK(BM_TextureChurnPreserveStableBindings);
+
+// A resource worker may delete a texture while the render thread retains its
+// own TLS cache for the same EGL context. Verify the render thread replays
+// that deletion and preserves unrelated terrain/lightmap/UI bindings.
+static void BM_SharedContextTextureChurnPreserveBindings(benchmark::State &state) {
+    installFakeDriver(true);
+    constexpr GLuint deleted = 901;
+    constexpr int kStableUnits = 8;
+
+    for (int unit = 0; unit < kStableUnits; ++unit) {
+        sodium::activeTextureDetour(GL_TEXTURE0 + static_cast<GLenum>(unit));
+        sodium::bindTextureDetour(GL_TEXTURE_2D, static_cast<GLuint>(200 + unit));
+    }
+    sodium::activeTextureDetour(GL_TEXTURE0 + kStableUnits);
+    sodium::bindTextureDetour(GL_TEXTURE_2D, deleted);
+
+    for (auto _ : state) {
+        state.PauseTiming();
+        std::thread resourceWorker([&] {
+            // eglGetCurrentContext() resolves to the same fake shared context.
+            sodium::deleteTexturesDetour(1, &deleted);
+        });
+        resourceWorker.join();
+        state.ResumeTiming();
+
+        const std::uint64_t before = gGl.textureBindCalls;
+        for (int unit = 0; unit < kStableUnits; ++unit) {
+            sodium::activeTextureDetour(GL_TEXTURE0 + static_cast<GLenum>(unit));
+            sodium::bindTextureDetour(GL_TEXTURE_2D, static_cast<GLuint>(200 + unit));
+        }
+        sodium::activeTextureDetour(GL_TEXTURE0 + kStableUnits);
+        sodium::bindTextureDetour(GL_TEXTURE_2D, deleted);
+
+        const std::uint64_t forwarded = gGl.textureBindCalls - before;
+        if (forwarded != 1) {
+            state.SkipWithError("Worker-thread deletion flushed stable bindings or retained the deleted texture.");
+            break;
+        }
+        benchmark::DoNotOptimize(&gGl.textureBindCalls);
+    }
+}
+BENCHMARK(BM_SharedContextTextureChurnPreserveBindings);
 
 // Models held-item switching while world and UI textures remain stable:
 // only the item texture unit changes, while the terrain atlas, lightmap and

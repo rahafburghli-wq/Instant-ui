@@ -86,6 +86,18 @@ std::atomic<std::uint64_t> gProgramCacheEpoch{1};
 // the low 32 bits track texture-object deletion in shared contexts.
 constexpr std::uint64_t kFullTextureCacheEpochStep = (std::uint64_t{1} << 32);
 std::atomic<std::uint64_t> gTextureCacheEpoch{1};
+// Small texture deletions are journaled so every thread using a shared EGL
+// context can invalidate only the bindings that refer to deleted objects.
+// A missing/overwritten journal entry safely falls back to a full texture reset.
+constexpr GLsizei kMaxScannedDeleteBatch = 4;
+constexpr std::size_t kTextureDeletionHistorySize = 64;
+struct TextureDeletionEvent {
+    std::uint64_t epoch{};
+    std::array<GLuint, static_cast<std::size_t>(kMaxScannedDeleteBatch)> objects{};
+    std::uint8_t count{}; // zero means a conservative full-cache invalidation
+};
+std::mutex gTextureDeletionHistoryMutex;
+std::array<TextureDeletionEvent, kTextureDeletionHistorySize> gTextureDeletionHistory{};
 SodiumPlusConfig configSnapshotFromRuntime() {
     SodiumPlusConfig config;
     config.auto_optimize = gAutoOptimize.load(std::memory_order_relaxed);
@@ -176,7 +188,11 @@ std::atomic<bool> gTrackGlStats{false};
 
 void bumpAllGlCacheEpochs() noexcept {
     gProgramCacheEpoch.fetch_add(1, std::memory_order_acq_rel);
-    gTextureCacheEpoch.fetch_add(kFullTextureCacheEpochStep, std::memory_order_acq_rel);
+    {
+        // Serialize full context/settings resets with deletion-event publication.
+        std::lock_guard<std::mutex> lock(gTextureDeletionHistoryMutex);
+        gTextureCacheEpoch.fetch_add(kFullTextureCacheEpochStep, std::memory_order_acq_rel);
+    }
     gArrayBufferCacheEpoch.fetch_add(1, std::memory_order_acq_rel);
     gVertexArrayCacheEpoch.fetch_add(1, std::memory_order_acq_rel);
     gFramebufferCacheEpoch.fetch_add(1, std::memory_order_acq_rel);
@@ -468,27 +484,60 @@ void resetTextureCacheForCurrentContext() {
         return;
     }
 
-    // One atomic epoch load covers both full context/settings invalidation and
-    // texture-object deletion. Object-only changes occupy the low 32 bits.
-    const std::uint64_t epoch = gTextureCacheEpoch.load(std::memory_order_acquire);
+    // The high 32 bits mark full context/settings resets; the low bits are
+    // sequence numbers for small texture-deletion events.
+    std::uint64_t epoch = gTextureCacheEpoch.load(std::memory_order_acquire);
     const bool sameContext = tTextureCache.contextValid &&
                              tTextureCache.context == context;
     if (sameContext && tTextureCache.epoch == epoch) return;
 
-    const bool objectOnlyInvalidation = sameContext &&
-        ((tTextureCache.epoch >> 32) == (epoch >> 32));
-    // Texture deletion is rare compared with glBindTexture. Invalidate this
-    // thread's fixed-size table only when the global epoch changes, keeping
-    // the steady-state bind path free of a per-unit epoch check.
-    for (auto &unit : tTextureCache.valid) unit.fill(false);
+    if (sameContext && ((tTextureCache.epoch >> 32) == (epoch >> 32))) {
+        // Deletions can happen on a loader/render worker that shares this EGL
+        // context. Replay its bounded journal here instead of flushing every
+        // texture unit on this thread. The common bind path still does one
+        // atomic epoch load and takes no lock unless a deletion actually occurred.
+        std::lock_guard<std::mutex> lock(gTextureDeletionHistoryMutex);
+        epoch = gTextureCacheEpoch.load(std::memory_order_acquire);
+        if ((tTextureCache.epoch >> 32) == (epoch >> 32)) {
+            const std::uint64_t missed = epoch - tTextureCache.epoch;
+            bool fullInvalidation = missed > kTextureDeletionHistorySize;
+            for (std::uint64_t next = tTextureCache.epoch + 1;
+                 !fullInvalidation && next <= epoch; ++next) {
+                const auto &event =
+                    gTextureDeletionHistory[next % kTextureDeletionHistorySize];
+                if (event.epoch != next || event.count == 0) {
+                    fullInvalidation = true;
+                    break;
+                }
+                const auto unitCount = static_cast<std::size_t>(std::clamp(
+                    tTextureCache.maxUnits, 0, static_cast<GLint>(kTextureUnitCacheSize)));
+                for (std::size_t unit = 0; unit < unitCount; ++unit) {
+                    for (std::size_t target = 0; target < kTextureTargetCacheCount; ++target) {
+                        if (!tTextureCache.valid[unit][target]) continue;
+                        const GLuint bound = tTextureCache.bindings[unit][target];
+                        for (std::uint8_t i = 0; i < event.count; ++i) {
+                            if (event.objects[i] != 0 && bound == event.objects[i]) {
+                                tTextureCache.valid[unit][target] = false;
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+            if (fullInvalidation) {
+                for (auto &unit : tTextureCache.valid) unit.fill(false);
+            }
+            tTextureCache.epoch = epoch;
+            return;
+        }
+    }
 
+    // A new context or full settings reset requires rebuilding the cache's
+    // context metadata. Deletion-only events never re-query this state.
+    for (auto &unit : tTextureCache.valid) unit.fill(false);
     tTextureCache.context = context;
     tTextureCache.epoch = epoch;
     tTextureCache.contextValid = true;
-
-    // Deletion does not change the active unit or the device's unit limit.
-    if (objectOnlyInvalidation) return;
-
     tTextureCache.activeUnitValid = false;
     tTextureCache.maxUnits = 0;
     GLint maxUnits = 0;
@@ -509,9 +558,7 @@ void invalidateTextureCache() {
     tTextureCache.activeUnitValid = false;
 }
 
-// Keep object-list scans strictly bounded. Large deletion batches invalidate
-// only their cache category in O(1), while tiny batches preserve other bindings.
-constexpr GLsizei kMaxScannedDeleteBatch = 4;
+// Keep object-list scans strictly bounded for the non-texture binding caches.
 bool containsDeletedObject(GLsizei count, const GLuint *objects, GLuint object) noexcept {
     if (object == 0 || count <= 0 || count > kMaxScannedDeleteBatch || objects == nullptr)
         return false;
@@ -559,38 +606,22 @@ void deleteTexturesDetour(GLsizei count, const GLuint *textures) {
     const auto original = functionFrom<GlDeleteTexturesFn>(gOriginalDeleteTextures);
     if (!original) return;
     original(count, textures);
-    if (count <= 0 || textures == nullptr) return;
+    if (count <= 0 || textures == nullptr ||
+        trackedCurrentContext() == EGL_NO_CONTEXT) return;
 
-    const EGLContext context = trackedCurrentContext();
-    if (context == EGL_NO_CONTEXT) return;
+    // Publish a compact deletion record. Each thread sharing this EGL context
+    // replays the same record against its own texture-unit cache on next use.
+    // Large batches use a zero-count marker and safely trigger a full reset.
+    std::lock_guard<std::mutex> lock(gTextureDeletionHistoryMutex);
     const std::uint64_t epoch =
         gTextureCacheEpoch.fetch_add(1, std::memory_order_acq_rel) + 1;
-
-    // Chunk streaming and item/resource changes can retire small groups of
-    // textures while many unrelated atlas, UI and item bindings remain hot.
-    // Invalidate only cache entries that actually refer to a deleted name.
-    // This work is bounded by the device's reported texture-unit limit and the
-    // small-delete cap; large retirement batches retain the fixed-size clear.
-    // Other shared-context threads observe the global epoch and conservatively
-    // clear their own tables the next time they use the texture cache.
-    if (!tTextureCache.contextValid || tTextureCache.context != context) return;
-
-    if (count <= kMaxScannedDeleteBatch) {
-        const auto unitCount = static_cast<std::size_t>(std::clamp(
-            tTextureCache.maxUnits, 0, static_cast<GLint>(kTextureUnitCacheSize)));
-        for (std::size_t unit = 0; unit < unitCount; ++unit) {
-            for (std::size_t target = 0; target < kTextureTargetCacheCount; ++target) {
-                if (tTextureCache.valid[unit][target] &&
-                    containsDeletedObject(count, textures,
-                        tTextureCache.bindings[unit][target])) {
-                    tTextureCache.valid[unit][target] = false;
-                }
-            }
-        }
-    } else {
-        for (auto &unit : tTextureCache.valid) unit.fill(false);
-    }
-    tTextureCache.epoch = epoch;
+    auto &event = gTextureDeletionHistory[epoch % kTextureDeletionHistorySize];
+    event.epoch = epoch;
+    event.objects.fill(0);
+    event.count = count <= kMaxScannedDeleteBatch
+        ? static_cast<std::uint8_t>(count) : 0;
+    for (std::uint8_t i = 0; i < event.count; ++i)
+        event.objects[i] = textures[i];
 }
 
 bool resetSimpleBindingCache(SimpleBindingCache &cache, GLenum bindingQuery,
