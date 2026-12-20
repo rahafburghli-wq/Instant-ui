@@ -63,20 +63,25 @@ struct GameImage {
     }
 };
 
-template <typename T>
-bool readMemory(const void *base, std::size_t offset, T &out) noexcept {
+bool readBytes(const void *base, std::size_t offset, void *out,
+               std::size_t bytes) noexcept {
     const auto address = reinterpret_cast<uintptr_t>(base) & 0x00ffffffffffffffULL;
-    if (!address || offset > 0x00ffffffffffffffULL - address ||
-        sizeof(T) > 0x00ffffffffffffffULL - address - offset) return false;
+    if (!address || !out || !bytes ||
+        offset > 0x00ffffffffffffffULL - address ||
+        bytes > 0x00ffffffffffffffULL - address - offset) return false;
 #if defined(SYS_process_vm_readv)
-    iovec local{&out, sizeof(T)};
-    iovec remote{reinterpret_cast<void *>(address + offset), sizeof(T)};
+    iovec local{out, bytes};
+    iovec remote{reinterpret_cast<void *>(address + offset), bytes};
     return syscall(SYS_process_vm_readv, getpid(), &local, 1, &remote, 1, 0) ==
-           static_cast<long>(sizeof(T));
+           static_cast<long>(bytes);
 #else
-    (void)out;
     return false;
 #endif
+}
+
+template <typename T>
+bool readMemory(const void *base, std::size_t offset, T &out) noexcept {
+    return readBytes(base, offset, &out, sizeof(T));
 }
 
 int inspectGameImage(dl_phdr_info *info, std::size_t, void *opaque) {
@@ -624,9 +629,9 @@ bool readAtlasMeta(void *self, std::size_t tiles, AtlasMeta &meta) noexcept {
     for (std::size_t i = 0; i < uvCount;) {
         std::array<std::array<float, 4>, 64> group{};
         const std::size_t count = std::min(group.size(), uvCount - i);
-        if (!readMemory(reinterpret_cast<const void *>(uvData),
-                        i * sizeof(group[0]),
-                        std::span<std::array<float, 4>>(group.data(), count))) return false;
+        if (!readBytes(reinterpret_cast<const void *>(uvData),
+                       i * sizeof(group[0]), group.data(),
+                       count * sizeof(group[0]))) return false;
         for (std::size_t j = 0; j < count; ++j) {
             for (float value : group[j]) {
                 if (!std::isfinite(value) || value < -0.00001f || value > 1.00001f)
