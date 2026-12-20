@@ -33,7 +33,7 @@ Moving through the world and switching held items can trigger short-lived textur
 
 For small deletion batches (up to four names), Sodium+ now checks the cached texture-unit/target entries and invalidates only slots that contain one of the deleted names. Unrelated cached bindings stay valid, so the next draw burst can continue skipping their redundant binds. Large deletion batches retain the conservative fixed-size clear. Other shared-context threads still use the global deletion epoch and conservatively invalidate their own tables when they next access the cache.
 
-The steady-state bind path is unchanged: it still performs no per-unit deletion-epoch checks. The extra scan occurs only in the less frequent texture-deletion hook and is bounded by the device-reported texture-unit count. The CodSpeed suite includes a resource-churn benchmark with eight stable texture units plus a repeatedly retired texture; it checks that only the retired binding is forwarded again.
+The steady-state bind path is unchanged: it still performs no per-unit deletion-epoch checks. The extra scan occurs only in the less frequent texture-deletion hook and is bounded by the device-reported texture-unit count. The CodSpeed suite includes a resource-churn benchmark with eight stable texture units plus a repeatedly retired texture, and a held-item-switch benchmark that keeps terrain, lightmap and UI bindings stable while the item texture changes.
 
 This reduces avoidable GL rebinding after small resource-retirement bursts. It does not make chunk generation, entity updates or GPU rendering free, and it cannot guarantee that moving gameplay will hold the same peak FPS as standing still.
 
@@ -136,6 +136,7 @@ What they measure:
 - `BM_BindTexturePassthrough`: the cost of a detour when its cache is off.
 - `BM_ContextSwitchRebind`, `BM_DeleteTexturesRebind`: cache invalidation after `eglMakeCurrent` and `glDeleteTextures`, including cross-context state refresh.
 - `BM_TextureChurnPreserveStableBindings`: moving-gameplay resource churn with eight stable item/atlas/UI texture units and one repeatedly deleted texture; verifies that unrelated binds stay cached while the deleted binding is forwarded again.
+- `BM_ItemSwitchKeepsWorldBindingsWarm`: alternates held-item textures while terrain, lightmap and HUD/UI texture units remain unchanged; verifies that only the item binding reaches the fake driver.
 - `BM_DeleteBuffersBulk`, `BM_DeleteVertexArraysBulk`, `BM_DeleteFramebuffersBulk`: hook cost for deletion batches of 1, 64, 1,024 and 16,384 object names, guarding against linear scans on world-resource cleanup.
 - `BM_EnableDisable`: cost of redundant and changing capability toggles through the new non-indexed state cache.
 
