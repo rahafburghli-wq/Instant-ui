@@ -92,6 +92,7 @@ jobs:
               "bedrock_sodium/icon.png",
               "bedrock_sodium/config/config.json",
               "bedrock_sodium/config/config.schema.json",
+              "bedrock_sodium/licenses/MIT-native-rendering-code.txt",
           }
           with zipfile.ZipFile(path) as archive:
               names = {name for name in archive.namelist() if not name.endswith("/")}
