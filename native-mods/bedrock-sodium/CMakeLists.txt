@@ -17,7 +17,7 @@ endif()
 set(MOD_ID "bedrock_sodium")
 set(MOD_NAME "Sodium+")
 set(MOD_AUTHOR "Instant UI Project")
-set(MOD_VERSION "1.0.6")
+set(MOD_VERSION "1.0.7")
 set(MOD_MINECRAFT_VERSIONS [=[["1.26.7*"]]=])
 
 set(PRELOADER_ANDROID_ROOT
@@ -40,7 +40,6 @@ add_library(bedrock_sodium SHARED
     src/main.cpp
     src/mod/BedrockSodium.cpp
     src/optimizer/DeviceProfile.cpp
-    src/optimizer/NativeRenderOptimizations.cpp
 )
 
 target_include_directories(bedrock_sodium PRIVATE
@@ -103,8 +102,6 @@ add_custom_target(levi_package
     COMMAND "${CMAKE_COMMAND}" -E make_directory "${LEVI_PACKAGE_MOD_DIR}/config"
     COMMAND "${CMAKE_COMMAND}" -E copy "${CMAKE_CURRENT_SOURCE_DIR}/config/config.json" "${LEVI_PACKAGE_MOD_DIR}/config/config.json"
     COMMAND "${CMAKE_COMMAND}" -E copy "${CMAKE_CURRENT_SOURCE_DIR}/config/config.schema.json" "${LEVI_PACKAGE_MOD_DIR}/config/config.schema.json"
-    COMMAND "${CMAKE_COMMAND}" -E make_directory "${LEVI_PACKAGE_MOD_DIR}/licenses"
-    COMMAND "${CMAKE_COMMAND}" -E copy "${CMAKE_CURRENT_SOURCE_DIR}/../../LICENSES/MIT-native-rendering-code.txt" "${LEVI_PACKAGE_MOD_DIR}/licenses/MIT-native-rendering-code.txt"
     COMMAND "${CMAKE_COMMAND}" -E chdir "${LEVI_PACKAGE_ROOT}" "${CMAKE_COMMAND}" -E tar "cf" "${LEVI_PACKAGE_FILE}" --format=zip "${MOD_ID}"
     DEPENDS bedrock_sodium
     COMMENT "Packaging Bedrock Sodium for LeviLauncher"
