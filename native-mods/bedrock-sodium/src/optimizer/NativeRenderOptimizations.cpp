@@ -708,6 +708,7 @@ bool installTerrainAtlasDownscaling() {
     };
 
     const uintptr_t target = gImage.base + 0x135d5d38;
+    uint32_t resamplerCall = 0;
     const bool proof =
         wordsAt(gImage, target, prologue) &&
         wordsAt(gImage, gImage.base + 0xace869c, caller) &&
@@ -716,7 +717,8 @@ bool installTerrainAtlasDownscaling() {
         wordsAt(gImage, gImage.base + 0x135d63c4, limit) &&
         wordsAt(gImage, gImage.base + 0x135d6450, result) &&
         wordsAt(gImage, gImage.base + 0x135d6c1c, resample) &&
-        gImage.isExecutable(gImage.base + 0xd9fec6c) &&
+        readInstruction(gImage, gImage.base + 0xd9fec6c, resamplerCall) &&
+        resamplerCall == 0x156f5c33 &&
         branchAtTargets(gImage, gImage.base + 0xace86c8, gImage.base + 0xd9fec6c) &&
         branchAtTargets(gImage, gImage.base + 0x135d6518, gImage.base + 0x135de950) &&
         contains(gImage.relro, gImage.base + 0x13be4a38, 24);
