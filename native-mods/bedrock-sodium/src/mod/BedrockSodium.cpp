@@ -597,20 +597,46 @@ void resetTextureCacheForCurrentContext() {
             if (fullInvalidation) {
                 for (auto &unit : tTextureCache.valid) unit.fill(false);
             } else {
-                const auto unitCount = static_cast<std::size_t>(std::clamp(
-                    tTextureCache.maxUnits, 0, static_cast<GLint>(kTextureUnitCacheSize)));
+                constexpr std::size_t kDeletedTextureSetCapacity = 512;
+                constexpr std::size_t kDeletedTextureSetMask =
+                    kDeletedTextureSetCapacity - 1;
+                std::array<GLuint, kDeletedTextureSetCapacity> deletedTextures{};
+                const auto hashTexture = [](GLuint object) noexcept {
+                    return static_cast<std::size_t>(
+                        (static_cast<std::uint64_t>(object) * 11400714819323198485ull) >> 55);
+                };
+                const auto addDeletedTexture = [&](GLuint object) noexcept {
+                    if (object == 0) return;
+                    std::size_t slot = hashTexture(object) & kDeletedTextureSetMask;
+                    while (deletedTextures[slot] != 0 && deletedTextures[slot] != object)
+                        slot = (slot + 1) & kDeletedTextureSetMask;
+                    deletedTextures[slot] = object;
+                };
                 for (std::size_t eventIndex = 0; eventIndex < replayCount; ++eventIndex) {
                     const auto &event = replayEvents[eventIndex];
-                    for (std::size_t unit = 0; unit < unitCount; ++unit) {
-                        for (std::size_t target = 0; target < kTextureTargetCacheCount; ++target) {
-                            if (!tTextureCache.valid[unit][target]) continue;
-                            const GLuint bound = tTextureCache.bindings[unit][target];
-                            for (std::uint8_t i = 0; i < event.count; ++i) {
-                                if (event.objects[i] != 0 && bound == event.objects[i]) {
-                                    tTextureCache.valid[unit][target] = false;
-                                    break;
-                                }
-                            }
+                    for (std::uint8_t i = 0; i < event.count; ++i)
+                        addDeletedTexture(event.objects[i]);
+                }
+                const auto isDeletedTexture = [&](GLuint object) noexcept {
+                    if (object == 0) return false;
+                    std::size_t slot = hashTexture(object) & kDeletedTextureSetMask;
+                    for (std::size_t probe = 0; probe < kDeletedTextureSetCapacity; ++probe) {
+                        if (deletedTextures[slot] == 0) return false;
+                        if (deletedTextures[slot] == object) return true;
+                        slot = (slot + 1) & kDeletedTextureSetMask;
+                    }
+                    return false;
+                };
+
+                // Scan each cached binding once, regardless of how many
+                // deletion events arrived during the resource burst.
+                const auto unitCount = static_cast<std::size_t>(std::clamp(
+                    tTextureCache.maxUnits, 0, static_cast<GLint>(kTextureUnitCacheSize)));
+                for (std::size_t unit = 0; unit < unitCount; ++unit) {
+                    for (std::size_t target = 0; target < kTextureTargetCacheCount; ++target) {
+                        if (tTextureCache.valid[unit][target] &&
+                            isDeletedTexture(tTextureCache.bindings[unit][target])) {
+                            tTextureCache.valid[unit][target] = false;
                         }
                     }
                 }
@@ -1148,13 +1174,13 @@ void onConfigChanged(std::string_view, std::string_view key,
         gBeaconCulling.store(enabled, std::memory_order_relaxed);
         native_render::configure(gModuleEnabled.load(std::memory_order_relaxed),
             gArkeDetected.load(std::memory_order_relaxed),
-            gNativeChunkCulling.load(std::memory_order_relaxed), enabled,
+            nativeChunkCullingAllowed(), enabled,
             gTerrainAtlasDownscale.load(std::memory_order_relaxed));
     } else if (key == "terrain_atlas_downscale") {
         gTerrainAtlasDownscale.store(enabled, std::memory_order_relaxed);
         native_render::configure(gModuleEnabled.load(std::memory_order_relaxed),
             gArkeDetected.load(std::memory_order_relaxed),
-            gNativeChunkCulling.load(std::memory_order_relaxed),
+            nativeChunkCullingAllowed(),
             gBeaconCulling.load(std::memory_order_relaxed), enabled);
     } else if (key == "auto_optimize") {
         gAutoOptimize.store(true, std::memory_order_relaxed);
@@ -1535,7 +1561,7 @@ bool BedrockSodiumMod::enable() {
     detail::applyAutomaticProfile();
     const bool nativeHooksReady = native_render::install(arkeDetected);
     native_render::configure(true, arkeDetected,
-        detail::gNativeChunkCulling.load(std::memory_order_relaxed),
+        detail::nativeChunkCullingAllowed(),
         detail::gBeaconCulling.load(std::memory_order_relaxed),
         detail::gTerrainAtlasDownscale.load(std::memory_order_relaxed));
     detail::refreshSettingsSchema();
@@ -1563,7 +1589,7 @@ bool BedrockSodiumMod::enable() {
 bool BedrockSodiumMod::disable() {
     detail::gModuleEnabled.store(false, std::memory_order_relaxed);
     native_render::configure(false, detail::gArkeDetected.load(std::memory_order_relaxed),
-        detail::gNativeChunkCulling.load(std::memory_order_relaxed),
+        detail::nativeChunkCullingAllowed(),
         detail::gBeaconCulling.load(std::memory_order_relaxed),
         detail::gTerrainAtlasDownscale.load(std::memory_order_relaxed));
     detail::gActiveGlCacheMask.store(0, std::memory_order_release);
