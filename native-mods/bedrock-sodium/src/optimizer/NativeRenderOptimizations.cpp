@@ -41,12 +41,20 @@ bool contains(Range range, uintptr_t address, std::size_t size) noexcept {
 struct GameImage {
     uintptr_t base{};
     Range relro{};
+    std::array<Range, 32> readable{};
     std::array<Range, 32> executable{};
+    unsigned readableCount{};
     unsigned executableCount{};
     bool found{};
     bool buildIdPresent{};
     bool buildIdMatches{};
 
+    bool isReadable(uintptr_t address, std::size_t size) const noexcept {
+        for (unsigned i = 0; i < readableCount; ++i) {
+            if (contains(readable[i], address, size)) return true;
+        }
+        return false;
+    }
     bool isExecutable(uintptr_t address, std::size_t size = 4) const noexcept {
         for (unsigned i = 0; i < executableCount; ++i) {
             if (contains(executable[i], address, size)) return true;
@@ -57,8 +65,9 @@ struct GameImage {
 
 template <typename T>
 bool readMemory(const void *base, std::size_t offset, T &out) noexcept {
-    const auto address = reinterpret_cast<uintptr_t>(base);
-    if (!address || address > std::numeric_limits<uintptr_t>::max() - offset) return false;
+    const auto address = reinterpret_cast<uintptr_t>(base) & 0x00ffffffffffffffULL;
+    if (!address || offset > 0x00ffffffffffffffULL - address ||
+        sizeof(T) > 0x00ffffffffffffffULL - address - offset) return false;
 #if defined(SYS_process_vm_readv)
     iovec local{&out, sizeof(T)};
     iovec remote{reinterpret_cast<void *>(address + offset), sizeof(T)};
@@ -88,10 +97,25 @@ int inspectGameImage(dl_phdr_info *info, std::size_t, void *opaque) {
             static_cast<std::size_t>(segment.p_memsz)
         };
         if (segment.p_type == PT_GNU_RELRO) image.relro = memory;
-        if (segment.p_type == PT_LOAD && (segment.p_flags & PF_X) &&
+        if (segment.p_type == PT_LOAD && (segment.p_flags & PF_R) && memory.size &&
+            image.readableCount < image.readable.size()) {
+            image.readable[image.readableCount++] = memory;
+        }
+        if (segment.p_type == PT_LOAD && (segment.p_flags & PF_X) && memory.size &&
             image.executableCount < image.executable.size()) {
             image.executable[image.executableCount++] = memory;
         }
+    }
+    bool relroReadable = false;
+    for (unsigned i = 0; i < image.readableCount; ++i) {
+        if (contains(image.readable[i], image.relro.begin, image.relro.size)) {
+            relroReadable = true;
+            break;
+        }
+    }
+    if (!relroReadable || image.relro.size > 128ull * 1024 * 1024 ||
+        image.relro.begin % alignof(uintptr_t) != 0) {
+        image.relro = {};
     }
 
     for (unsigned i = 0; i < info->dlpi_phnum; ++i) {
@@ -101,16 +125,7 @@ int inspectGameImage(dl_phdr_info *info, std::size_t, void *opaque) {
         const uintptr_t noteAddress = image.base + static_cast<uintptr_t>(noteSegment.p_vaddr);
         const std::size_t noteSize = static_cast<std::size_t>(noteSegment.p_filesz);
         bool readable = false;
-        for (unsigned j = 0; j < info->dlpi_phnum; ++j) {
-            const auto &load = info->dlpi_phdr[j];
-            if (load.p_type == PT_LOAD && (load.p_flags & PF_R) &&
-                contains({image.base + static_cast<uintptr_t>(load.p_vaddr),
-                          static_cast<std::size_t>(load.p_memsz)},
-                         noteAddress, noteSize)) {
-                readable = true;
-                break;
-            }
-        }
+        readable = image.isReadable(noteAddress, noteSize);
         if (!readable) continue;
 
         const auto *bytes = reinterpret_cast<const unsigned char *>(noteAddress);
@@ -606,14 +621,21 @@ bool readAtlasMeta(void *self, std::size_t tiles, AtlasMeta &meta) noexcept {
     }
     if (totalBytes != meta.bytes) return false;
 
-    for (std::size_t i = 0; i < uvCount; ++i) {
-        std::array<float, 4> uv{};
+    for (std::size_t i = 0; i < uvCount;) {
+        std::array<std::array<float, 4>, 64> group{};
+        const std::size_t count = std::min(group.size(), uvCount - i);
         if (!readMemory(reinterpret_cast<const void *>(uvData),
-                        i * sizeof(uv), uv)) return false;
-        for (float value : uv) {
-            if (!std::isfinite(value) || value < -0.00001f || value > 1.00001f) return false;
+                        i * sizeof(group[0]),
+                        std::span<std::array<float, 4>>(group.data(), count))) return false;
+        for (std::size_t j = 0; j < count; ++j) {
+            for (float value : group[j]) {
+                if (!std::isfinite(value) || value < -0.00001f || value > 1.00001f)
+                    return false;
+            }
+            if (group[j][0] == group[j][2] || group[j][1] == group[j][3])
+                return false;
         }
-        if (uv[0] == uv[2] || uv[1] == uv[3]) return false;
+        i += count;
     }
     return true;
 }
@@ -643,7 +665,7 @@ void terrainPackDetour(void *self, const void *tiles, uint32_t budget,
     if (!eligible) return;
 
     AtlasMeta before{};
-    if (!readAtlasMeta(self, tileCount, before)) return;
+    if (mips < 1 || mips > 13 || !readAtlasMeta(self, tileCount, before)) return;
     const uint32_t reducedBudget = atlasBudgetTarget(before, budget);
     if (!reducedBudget || !gTerrainRequested.load(std::memory_order_acquire)) return;
 
@@ -704,17 +726,18 @@ bool gInstalled{};
 
 bool install(bool arkeDetected) {
     if (gInstalled) return gImage.buildIdMatches;
-    gInstalled = true;
     if (arkeDetected) {
+        gInstalled = true;
         gStatus = "Paused: shader renderer detected; native rendering hooks were not installed.";
         return false;
     }
 
     dl_iterate_phdr(&inspectGameImage, &gImage);
     if (!gImage.found) {
-        gStatus = "Unavailable: the game library was not found during initialization.";
+        gStatus = "Unavailable: the game library was not found yet; a later settings refresh may retry.";
         return false;
     }
+    gInstalled = true;
     if (!gImage.buildIdMatches) {
         gStatus = gImage.buildIdPresent
             ? "Unavailable on this Bedrock build; the native code signature does not match."
@@ -737,7 +760,8 @@ void configure(bool moduleEnabled, bool arkeDetected,
                bool chunkCulling, bool beaconCulling,
                bool terrainAtlasDownscale) {
     const bool runtime = moduleEnabled && !arkeDetected && gImage.buildIdMatches;
-    gRuntimeEnabled.store(runtime, std::memory_order_release);
+    if (!gInstalled && moduleEnabled && !arkeDetected) install(false);
+    gRuntimeEnabled.store(runtime && gImage.buildIdMatches, std::memory_order_release);
     gChunkRequested.store(chunkCulling, std::memory_order_relaxed);
     gBeaconRequested.store(beaconCulling, std::memory_order_relaxed);
     gTerrainRequested.store(terrainAtlasDownscale, std::memory_order_relaxed);
