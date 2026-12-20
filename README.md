@@ -22,7 +22,7 @@ This changes UI animation timing only. It does not shorten world loading, networ
 - **Windows x64:** LeviLamina 26.60.x / Minecraft client 1.26.60.5, packaged as a ZIP with its own `icon.png` and manifest icon entry.
 - Android avoids per-texture-bind epoch checks on the steady-state GL path; texture-cache invalidation is paid on the rarer cleanup path. The optional FPS overlay callback is also bypassed when the overlay is off.
 - **Gameplay resource churn:** small texture-deletion batches now invalidate only the cached texture-unit slots that contain deleted names. Unrelated terrain, item and UI bindings remain cached during chunk/resource cleanup; large deletion batches and other shared contexts retain conservative invalidation.
-- A new CodSpeed workload models repeated resource deletion while eight stable texture units remain active, so the benchmark checks the cache behavior that matters during movement and item switching.
+- New CodSpeed workloads model repeated resource deletion during chunk/resource churn and held-item switching while terrain, lightmap and UI texture units remain stable.
 - Windows is included in the v1 release and rebuilt with matching package metadata; its renderer implementation is unchanged in this update.
 - The Windows FPS/frame-time overlay remains available for verification; diagnostic state-call counters are opt-in and off by default.
 - GL resource deletion now invalidates only the matching resource cache category; texture deletion preserves already-known texture-unit metadata instead of forcing a full cache reset.
