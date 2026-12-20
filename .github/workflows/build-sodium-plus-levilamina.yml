@@ -273,19 +273,19 @@ jobs:
 
   publish:
     if: github.event_name == 'push'
-    name: Publish combined Sodium+ v1 release
+    name: Publish combined Sodium+ v4.4.0 release
     needs: [build-android, build-windows]
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
-      - name: Download Android package
+      - name: Download Android LeviPack
         uses: actions/download-artifact@v4
         with:
           name: sodium-plus-android-arm64-levipack
           path: dist/android
 
-      - name: Download Windows package
+      - name: Download Windows LeviLamina package
         uses: actions/download-artifact@v4
         with:
           name: sodium-plus-windows-x64-levilamina
@@ -297,7 +297,7 @@ jobs:
           name: sodium-plus-android-arm64-mcmod
           path: dist/android-catalog
 
-      - name: Verify both release assets are present
+      - name: Verify all release assets
         shell: bash
         run: |
           set -euo pipefail
@@ -311,9 +311,9 @@ jobs:
       - name: Publish combined release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v4.3.0
+          tag_name: v4.4.0
           target_commitish: ${{ github.sha }}
-          name: Sodium+ v4.3.0 — Shared-context gameplay frame stability
+          name: Sodium+ v4.4.0 — Catalyst-aware OpenGL gameplay stability
           make_latest: true
           draft: false
           prerelease: false
@@ -324,17 +324,18 @@ jobs:
             dist/android-catalog/sodium-plus-v1-android-arm64.mcmod
             dist/windows/sodium-plus-v1-windows-x64-levilamina.zip
           body: |
-            ## Sodium+ v4.3.0 — Android + Windows
+            ## Sodium+ v4.4.0 — Android + Windows
 
-            **Android ARM64** supports Bedrock 1.26.70 and 1.26.71 for the existing graphics-state optimizations. This update targets frame-time overhead during movement, chunk/resource cleanup and item switching:
+            **Android ARM64** supports Bedrock 1.26.70 and 1.26.71 on the existing OpenGL ES path. This update focuses on smoother active gameplay and coexistence with other Android performance mods:
 
-            - **Shared-context texture-cache fix:** small texture-deletion batches are recorded in a bounded journal and replayed by each renderer thread. Only bindings that reference deleted textures are invalidated; large batches and journal overruns use a safe full reset. This prevents worker-thread cleanup from flushing unrelated terrain, held-item and UI bindings on the render thread.
-            - **Native Chunk Culling:** continues to use Bedrock's Perspective chunk selector instead of its Manhattan selector on the exact verified Bedrock 1.26.70 build.
-            - **Beacon Culling:** skips verified distant beacon beam segments beyond 16 horizontal blocks.
-            - **Terrain Atlas Downscaling:** optional and OFF by default. It requests a smaller terrain-atlas budget, checks the rebuilt atlas, and restores the original budget if validation fails. Texture quality may be reduced when enabled.
+            - **Texture resource replay:** copies pending deletion records under a short lock, deduplicates deleted texture names, then checks each cached binding once per replay burst. This reduces lock contention and repeated cache scans when many small texture deletions arrive together.
+            - **Catalyst coexistence:** detects Catalyst and yields EGL VSync/FPS-unlock control and Bedrock's native chunk-selector replacement to Catalyst. Sodium+ does not install overlapping swap-interval or chunk-selector hooks when Catalyst is detected.
+            - **Ampere Lite coexistence:** detects Ampere Lite and reports it in settings, while leaving its undocumented controls untouched.
+            - **OpenGL state caches:** the existing verified program, texture, buffer, vertex-array and framebuffer caches remain protected by their hook-readiness and Arke compatibility checks.
+            - **Beacon Culling** and optional **Terrain Atlas Downscaling** remain build-verified Bedrock 1.26.70 features; atlas downscaling is OFF by default and may reduce texture quality.
 
-            Build-specific native rendering hooks activate only when the Bedrock build identifier and required code signatures match. Other builds keep the original rendering path. The five existing GL state-skip preferences remain requested ON with their full hook-readiness checks. No custom entity-visibility system, render-distance change, or Vulkan renderer change is included.
+            No render-distance reduction, custom entity-visibility system, or Vulkan renderer change is included. Catalyst owns its overlapping FPS unlock/VSync and chunk-selector controls when present. Ampere Lite's private hook behavior has not been independently verified; combined runtime behavior still needs testing on-device.
 
             **Windows x64 LeviLamina** remains on its existing LeviLamina 26.60.x / Bedrock 1.26.60.5 target; its renderer behavior is unchanged.
 
-            CI builds and validates Android and Windows packages and runs same-thread and cross-thread texture-churn regression benchmarks. This fix reduces avoidable cache resets; it does not eliminate chunk generation, entity updates or GPU rendering costs, and actual FPS/frame-time improvements still need testing in a moving world.
+            CI builds Android and Windows packages and runs host-side GL-hook regression benchmarks. Those benchmarks check Sodium+'s CPU-side hook behavior, not real-device FPS. The target FPS values are goals, not guarantees; actual frame-time improvements need testing on-device with Catalyst and Ampere Lite enabled.

@@ -31,7 +31,7 @@ These caches are experimental optimizations of redundant state-setting calls, no
 
 Moving through the world and switching held items can trigger short-lived texture deletion while the renderer is still using many unrelated terrain, item and UI textures. Previously, every texture deletion cleared the whole 64-unit texture-binding validity table on the render thread.
 
-Small texture-deletion batches (up to four names) are recorded in a bounded 64-event journal. Each renderer thread replays unseen events against its own texture-unit cache and invalidates only slots that contain deleted names, so worker-thread cleanup no longer forces the render thread to discard every cached texture binding. Large deletion batches, journal overruns, and full context/settings changes still trigger conservative invalidation.
+Small texture-deletion batches (up to four names) are recorded in a bounded 64-event journal. Each renderer thread replays unseen events against its own texture-unit cache and invalidates only slots that contain deleted names, so worker-thread cleanup no longer forces the render thread to discard every cached texture binding. Large deletion batches, journal overruns, and full context/settings changes still trigger conservative invalidation. During replay, the render thread copies pending records under the journal mutex, then deduplicates deleted texture names in a fixed-size hash set and scans each cached binding once after releasing the lock. This shortens the publisher critical section and avoids repeating the full binding scan for every deletion event.
 
 The steady-state bind path remains one atomic epoch check with no journal lock or per-unit deletion scan unless a deletion actually occurred. Tests cover both same-thread cleanup and a resource worker deleting a texture while the render thread retains unrelated terrain, lightmap and HUD bindings. The held-item-switch benchmark also verifies that changing an item texture does not forward unchanged world/UI texture binds.
 
@@ -46,6 +46,17 @@ The Android build includes three additional native rendering controls. These use
 - **Terrain Atlas Downscaling:** optional and OFF by default. When enabled, Sodium+ first builds the normal terrain atlas, then requests a quarter-area budget and verifies the resulting atlas dimensions, mip levels, buffers, byte count and UVs. It restores the original atlas if verification fails. This may lower texture quality and only takes effect when Bedrock rebuilds the terrain atlas.
 
 The three native options can be toggled independently. Hook installation is all-or-nothing per feature; each is left unavailable when its exact signatures or required hook set do not match. Disabling Sodium+ stops all native optimization actions without removing the installed detours.
+
+## Coexisting Android performance mods
+
+Sodium+ checks the active LeviLauncher mods directory for Catalyst and Ampere Lite by folder name and the package `manifest.json` identity.
+
+- When Catalyst is detected, Sodium+ yields EGL VSync/FPS-unlock control to Catalyst and pauses its own native chunk-selector replacement. Catalyst already exposes FPS unlock, render-distance and per-render-category controls; keeping one owner for these settings avoids competing renderer changes.
+- Sodium+'s verified OpenGL ES state caches and bounded texture-resource invalidation remain enabled (unless Arke is detected). They only skip redundant state-setting calls and retain their context/object invalidation checks.
+- When Ampere Lite is detected, Sodium+ reports it in the settings compatibility status and leaves its controls untouched. No unverified Ampere Lite hook is disabled or patched.
+- This detection is a conservative compatibility aid, not proof that every third-party hook is chain-safe. The exact Catalyst/Ampere Lite builds and settings still need real-device testing together with Sodium+.
+
+The mod detector reads each installed mod folder name and at most 32 KiB from its `manifest.json`; it does not read private app data or alter another mod's files.
 
 ## Manual settings
 

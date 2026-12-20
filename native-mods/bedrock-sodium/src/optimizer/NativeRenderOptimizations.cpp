@@ -732,7 +732,7 @@ bool gInstalled{};
 
 } // namespace
 
-bool install(bool arkeDetected) {
+bool install(bool arkeDetected, bool catalystDetected) {
     if (gInstalled) return gImage.buildIdMatches;
     if (arkeDetected) {
         gInstalled = true;
@@ -753,12 +753,12 @@ bool install(bool arkeDetected) {
         return false;
     }
 
-    const bool chunk = installChunkCulling();
+    const bool chunk = catalystDetected ? false : installChunkCulling();
     const bool beacon = installBeaconCulling();
     const bool terrain = installTerrainAtlasDownscaling();
 
     gStatus = std::string("Bedrock 1.26.70 verified | Native chunk selector: ") +
-        (chunk ? "ready" : "unavailable") +
+        (catalystDetected ? "yielded to Catalyst" : (chunk ? "ready" : "unavailable")) +
         " | Beacon beam culling: " + (beacon ? "ready" : "unavailable") +
         " | Terrain atlas reduction: " + (terrain ? "ready (optional)" : "unavailable");
     return chunk || beacon || terrain;
@@ -767,7 +767,7 @@ bool install(bool arkeDetected) {
 void configure(bool moduleEnabled, bool arkeDetected,
                bool chunkCulling, bool beaconCulling,
                bool terrainAtlasDownscale) {
-    if (!gInstalled && moduleEnabled && !arkeDetected) install(false);
+    if (!gInstalled && moduleEnabled && !arkeDetected) install(false, false);
     const bool runtime = moduleEnabled && !arkeDetected && gImage.buildIdMatches;
     gRuntimeEnabled.store(runtime, std::memory_order_release);
     gChunkRequested.store(chunkCulling, std::memory_order_relaxed);

@@ -10,10 +10,12 @@
 #include <array>
 #include <atomic>
 #include <chrono>
+#include <cctype>
 #include <cstdint>
 #include <cstdio>
 #include <dlfcn.h>
 #include <filesystem>
+#include <fstream>
 #include <limits>
 #include <mutex>
 #include <optional>
@@ -55,6 +57,8 @@ std::atomic<bool> gShowFps{false};
 std::atomic<bool> gShowGlStats{false};
 std::atomic<int> gHudRefreshMs{500};
 std::atomic<bool> gArkeDetected{false};
+std::atomic<bool> gCatalystDetected{false};
+std::atomic<bool> gAmpereLiteDetected{false};
 std::atomic<bool> gNativeChunkCulling{true};
 std::atomic<bool> gBeaconCulling{true};
 std::atomic<bool> gTerrainAtlasDownscale{false};
@@ -98,6 +102,72 @@ struct TextureDeletionEvent {
 };
 std::mutex gTextureDeletionHistoryMutex;
 std::array<TextureDeletionEvent, kTextureDeletionHistorySize> gTextureDeletionHistory{};
+
+std::string normalizeModFingerprint(std::string_view text) {
+    std::string normalized;
+    normalized.reserve(text.size());
+    for (unsigned char ch : text) {
+        if (std::isalnum(ch)) normalized.push_back(static_cast<char>(std::tolower(ch)));
+    }
+    return normalized;
+}
+
+struct ExternalPerformanceMods {
+    bool catalyst{};
+    bool ampereLite{};
+};
+
+ExternalPerformanceMods detectExternalPerformanceMods(
+    const std::filesystem::path &modsDirectory) {
+    ExternalPerformanceMods detected;
+    std::error_code directoryError;
+    std::filesystem::directory_iterator it(modsDirectory, directoryError);
+    const std::filesystem::directory_iterator end;
+    while (!directoryError && it != end) {
+        const auto entry = *it;
+        std::error_code entryError;
+        if (entry.is_directory(entryError) && !entryError) {
+            std::string fingerprint =
+                normalizeModFingerprint(entry.path().filename().string());
+
+            // Read only a small manifest header. This works even when a
+            // package folder uses a generated ID instead of its display name.
+            std::error_code sizeError;
+            const auto manifestPath = entry.path() / "manifest.json";
+            const auto manifestSize = std::filesystem::file_size(manifestPath, sizeError);
+            if (!sizeError && manifestSize > 0 && manifestSize <= 32768) {
+                std::ifstream manifest(manifestPath, std::ios::binary);
+                if (manifest) {
+                    std::string contents;
+                    contents.reserve(static_cast<std::size_t>(manifestSize));
+                    std::string line;
+                    while (contents.size() < 32768 && std::getline(manifest, line)) {
+                        contents.append(line);
+                        contents.push_back(' ');
+                    }
+                    fingerprint += normalizeModFingerprint(contents);
+                }
+            }
+
+            detected.catalyst = detected.catalyst ||
+                fingerprint.find("catalyst") != std::string::npos;
+            detected.ampereLite = detected.ampereLite ||
+                fingerprint.find("amperelite") != std::string::npos ||
+                (fingerprint.find("ampere") != std::string::npos &&
+                 fingerprint.find("lite") != std::string::npos);
+        }
+        it.increment(directoryError);
+    }
+    return detected;
+}
+
+bool nativeChunkCullingAllowed() noexcept {
+    // Catalyst already owns render-distance and visibility controls. Avoid
+    // replacing Bedrock's chunk selector underneath its renderer hooks.
+    return gNativeChunkCulling.load(std::memory_order_relaxed) &&
+           !gCatalystDetected.load(std::memory_order_relaxed);
+}
+
 SodiumPlusConfig configSnapshotFromRuntime() {
     SodiumPlusConfig config;
     config.auto_optimize = gAutoOptimize.load(std::memory_order_relaxed);
@@ -359,7 +429,8 @@ EGLBoolean swapBuffersDetour(EGLDisplay display, EGLSurface surface) {
 
     const bool moduleActive = gModuleEnabled.load(std::memory_order_relaxed);
     const bool disableVsync = moduleActive &&
-        gDisableVsync.load(std::memory_order_relaxed);
+        gDisableVsync.load(std::memory_order_relaxed) &&
+        !gCatalystDetected.load(std::memory_order_relaxed);
     if (tHasRequestedSwapInterval && tIntervalDisplay == display &&
         tIntervalSurface == surface && gOriginalSwapInterval) {
         const EGLint wanted = disableVsync ? 0 : tRequestedSwapInterval;
@@ -393,7 +464,8 @@ EGLBoolean swapIntervalDetour(EGLDisplay display, EGLint interval) {
 
     const bool disableVsync =
         gModuleEnabled.load(std::memory_order_relaxed) &&
-        gDisableVsync.load(std::memory_order_relaxed);
+        gDisableVsync.load(std::memory_order_relaxed) &&
+        !gCatalystDetected.load(std::memory_order_relaxed);
     const EGLint wanted = disableVsync ? 0 : interval;
     const EGLBoolean result = original(display, wanted);
     if (result == EGL_TRUE) tAppliedSwapInterval = wanted;
@@ -493,39 +565,81 @@ void resetTextureCacheForCurrentContext() {
 
     if (sameContext && ((tTextureCache.epoch >> 32) == (epoch >> 32))) {
         // Deletions can happen on a loader/render worker that shares this EGL
-        // context. Replay its bounded journal here instead of flushing every
-        // texture unit on this thread. The common bind path still does one
-        // atomic epoch load and takes no lock unless a deletion actually occurred.
-        std::lock_guard<std::mutex> lock(gTextureDeletionHistoryMutex);
-        epoch = gTextureCacheEpoch.load(std::memory_order_acquire);
-        if ((tTextureCache.epoch >> 32) == (epoch >> 32)) {
-            const std::uint64_t missed = epoch - tTextureCache.epoch;
-            bool fullInvalidation = missed > kTextureDeletionHistorySize;
-            for (std::uint64_t next = tTextureCache.epoch + 1;
-                 !fullInvalidation && next <= epoch; ++next) {
-                const auto &event =
-                    gTextureDeletionHistory[next % kTextureDeletionHistorySize];
-                if (event.epoch != next || event.count == 0) {
-                    fullInvalidation = true;
-                    break;
+        // context. Copy the bounded journal while holding the publisher lock,
+        // then replay it after releasing the lock. This keeps cache repair from
+        // holding up worker threads while the render thread scans its bindings.
+        std::array<TextureDeletionEvent, kTextureDeletionHistorySize> replayEvents{};
+        std::size_t replayCount = 0;
+        bool fullInvalidation = false;
+        bool replayReady = false;
+        {
+            std::lock_guard<std::mutex> lock(gTextureDeletionHistoryMutex);
+            epoch = gTextureCacheEpoch.load(std::memory_order_acquire);
+            if ((tTextureCache.epoch >> 32) == (epoch >> 32)) {
+                const std::uint64_t missed = epoch - tTextureCache.epoch;
+                fullInvalidation = missed > kTextureDeletionHistorySize;
+                for (std::uint64_t next = tTextureCache.epoch + 1;
+                     !fullInvalidation && next <= epoch; ++next) {
+                    const auto &event =
+                        gTextureDeletionHistory[next % kTextureDeletionHistorySize];
+                    if (event.epoch != next || event.count == 0 ||
+                        event.count > kMaxScannedDeleteBatch) {
+                        fullInvalidation = true;
+                        break;
+                    }
+                    replayEvents[replayCount++] = event;
                 }
+                replayReady = true;
+            }
+        }
+
+        if (replayReady) {
+            if (fullInvalidation) {
+                for (auto &unit : tTextureCache.valid) unit.fill(false);
+            } else {
+                constexpr std::size_t kDeletedTextureSetCapacity = 512;
+                constexpr std::size_t kDeletedTextureSetMask =
+                    kDeletedTextureSetCapacity - 1;
+                std::array<GLuint, kDeletedTextureSetCapacity> deletedTextures{};
+                const auto hashTexture = [](GLuint object) noexcept {
+                    return static_cast<std::size_t>(
+                        (static_cast<std::uint64_t>(object) * 11400714819323198485ull) >> 55);
+                };
+                const auto addDeletedTexture = [&](GLuint object) noexcept {
+                    if (object == 0) return;
+                    std::size_t slot = hashTexture(object) & kDeletedTextureSetMask;
+                    while (deletedTextures[slot] != 0 && deletedTextures[slot] != object)
+                        slot = (slot + 1) & kDeletedTextureSetMask;
+                    deletedTextures[slot] = object;
+                };
+                for (std::size_t eventIndex = 0; eventIndex < replayCount; ++eventIndex) {
+                    const auto &event = replayEvents[eventIndex];
+                    for (std::uint8_t i = 0; i < event.count; ++i)
+                        addDeletedTexture(event.objects[i]);
+                }
+                const auto isDeletedTexture = [&](GLuint object) noexcept {
+                    if (object == 0) return false;
+                    std::size_t slot = hashTexture(object) & kDeletedTextureSetMask;
+                    for (std::size_t probe = 0; probe < kDeletedTextureSetCapacity; ++probe) {
+                        if (deletedTextures[slot] == 0) return false;
+                        if (deletedTextures[slot] == object) return true;
+                        slot = (slot + 1) & kDeletedTextureSetMask;
+                    }
+                    return false;
+                };
+
+                // Scan each cached binding once, regardless of how many
+                // deletion events arrived during the resource burst.
                 const auto unitCount = static_cast<std::size_t>(std::clamp(
                     tTextureCache.maxUnits, 0, static_cast<GLint>(kTextureUnitCacheSize)));
                 for (std::size_t unit = 0; unit < unitCount; ++unit) {
                     for (std::size_t target = 0; target < kTextureTargetCacheCount; ++target) {
-                        if (!tTextureCache.valid[unit][target]) continue;
-                        const GLuint bound = tTextureCache.bindings[unit][target];
-                        for (std::uint8_t i = 0; i < event.count; ++i) {
-                            if (event.objects[i] != 0 && bound == event.objects[i]) {
-                                tTextureCache.valid[unit][target] = false;
-                                break;
-                            }
+                        if (tTextureCache.valid[unit][target] &&
+                            isDeletedTexture(tTextureCache.bindings[unit][target])) {
+                            tTextureCache.valid[unit][target] = false;
                         }
                     }
                 }
-            }
-            if (fullInvalidation) {
-                for (auto &unit : tTextureCache.valid) unit.fill(false);
             }
             tTextureCache.epoch = epoch;
             return;
@@ -953,7 +1067,7 @@ void linkProgramDetour(GLuint program) {
 void onModuleToggle(std::string_view, bool enabled) {
     gModuleEnabled.store(enabled, std::memory_order_relaxed);
     native_render::configure(enabled, gArkeDetected.load(std::memory_order_relaxed),
-        gNativeChunkCulling.load(std::memory_order_relaxed),
+        nativeChunkCullingAllowed(),
         gBeaconCulling.load(std::memory_order_relaxed),
         gTerrainAtlasDownscale.load(std::memory_order_relaxed));
     refreshActiveGlCacheMask();
@@ -982,7 +1096,8 @@ void applyAutomaticProfile() {
         gVertexArrayBindCache.store(true, std::memory_order_relaxed);
         gFramebufferBindCache.store(true, std::memory_order_relaxed);
         const bool maximumFps = profile.tier == optimizer::Tier::High;
-        if (!gManualVsyncOverride.load(std::memory_order_relaxed)) {
+        if (!gManualVsyncOverride.load(std::memory_order_relaxed) &&
+            !gCatalystDetected.load(std::memory_order_relaxed)) {
             // Preserve the Maximum FPS profile's uncapped presentation.
             // Users who prefer steadier display pacing can enable VSync
             // manually; avoid reducing the peak FPS by default.
@@ -1059,13 +1174,13 @@ void onConfigChanged(std::string_view, std::string_view key,
         gBeaconCulling.store(enabled, std::memory_order_relaxed);
         native_render::configure(gModuleEnabled.load(std::memory_order_relaxed),
             gArkeDetected.load(std::memory_order_relaxed),
-            gNativeChunkCulling.load(std::memory_order_relaxed), enabled,
+            nativeChunkCullingAllowed(), enabled,
             gTerrainAtlasDownscale.load(std::memory_order_relaxed));
     } else if (key == "terrain_atlas_downscale") {
         gTerrainAtlasDownscale.store(enabled, std::memory_order_relaxed);
         native_render::configure(gModuleEnabled.load(std::memory_order_relaxed),
             gArkeDetected.load(std::memory_order_relaxed),
-            gNativeChunkCulling.load(std::memory_order_relaxed),
+            nativeChunkCullingAllowed(),
             gBeaconCulling.load(std::memory_order_relaxed), enabled);
     } else if (key == "auto_optimize") {
         gAutoOptimize.store(true, std::memory_order_relaxed);
@@ -1204,6 +1319,22 @@ void refreshSettingsSchema() {
     addInfoNode(schema, "override_status", "automatic", "Control status",
                 overrideStatus);
 
+    std::string compatibilityStatus;
+    if (gCatalystDetected.load(std::memory_order_relaxed)) {
+        compatibilityStatus +=
+            "Catalyst detected: it owns FPS unlock/VSync and render-distance controls; "
+            "Sodium+ yields those controls and does not replace Bedrock's chunk selector. ";
+    }
+    if (gAmpereLiteDetected.load(std::memory_order_relaxed)) {
+        compatibilityStatus +=
+            "Ampere Lite detected: Sodium+ leaves its undocumented controls untouched.";
+    }
+    if (compatibilityStatus.empty()) {
+        compatibilityStatus = "No Catalyst or Ampere Lite package was detected in the active mods folder.";
+    }
+    addInfoNode(schema, "external_mod_compatibility", "automatic",
+                "Other performance mods", compatibilityStatus);
+
     pl::modmenu::ConfigNodeV2 fpsNode;
     fpsNode.id = "show_fps";
     fpsNode.key = "show_fps";
@@ -1249,7 +1380,9 @@ void refreshSettingsSchema() {
     vsyncNode.key = "disable_vsync";
     vsyncNode.category = "graphics";
     vsyncNode.title = "Disable VSync";
-    vsyncNode.description = "May raise uncapped FPS, but can increase battery use, heat and frame-time variance.";
+    vsyncNode.description = gCatalystDetected.load(std::memory_order_relaxed)
+        ? "Catalyst is detected and owns FPS unlock/VSync control. This Sodium+ override is temporarily yielded to avoid competing swap-interval changes."
+        : "May raise uncapped FPS, but can increase battery use, heat and frame-time variance.";
     vsyncNode.type = pl::modmenu::ConfigControlTypeV2::Toggle;
     vsyncNode.defaultValue = "false";
     vsyncNode.currentValue = gDisableVsync.load(std::memory_order_relaxed) ? "true" : "false";
@@ -1278,7 +1411,9 @@ void refreshSettingsSchema() {
     addInfoNode(schema, "native_render_status", "graphics", "Native rendering support",
                 native_render::status());
     addToggleNode(schema, "native_chunk_culling", "graphics", "Native chunk culling",
-        "Use Bedrock's Perspective chunk selector instead of its Manhattan selector. This does not change render distance and only activates on the exact verified game build.",
+        gCatalystDetected.load(std::memory_order_relaxed)
+            ? "Saved preference is ON, but Catalyst is detected. Sodium+ yields the chunk selector to Catalyst to avoid overlapping renderer controls."
+            : "Use Bedrock's Perspective chunk selector instead of its Manhattan selector. This does not change render distance and only activates on the exact verified game build.",
         gNativeChunkCulling.load(std::memory_order_relaxed));
     addToggleNode(schema, "beacon_culling", "graphics", "Beacon culling",
         "Skip verified distant beacon beam segments beyond 16 horizontal blocks. Only activates on the exact verified game build.",
@@ -1409,9 +1544,22 @@ bool BedrockSodiumMod::enable() {
         std::filesystem::exists(modsDirectory / "arke", filesystemError) &&
         !filesystemError;
     detail::gArkeDetected.store(arkeDetected, std::memory_order_relaxed);
+
+    const auto externalMods = detail::detectExternalPerformanceMods(modsDirectory);
+    detail::gCatalystDetected.store(externalMods.catalyst, std::memory_order_relaxed);
+    detail::gAmpereLiteDetected.store(externalMods.ampereLite, std::memory_order_relaxed);
+
     if (arkeDetected) {
         mSelf.getLogger().warn(
             "Arke detected: always-on skip preferences remain ON, but OpenGL ES state-cache execution is paused for shader compatibility");
+    }
+    if (externalMods.catalyst) {
+        mSelf.getLogger().info(
+            "Catalyst detected: Sodium+ yields VSync and native chunk-selector control to Catalyst; OpenGL state caches remain available");
+    }
+    if (externalMods.ampereLite) {
+        mSelf.getLogger().info(
+            "Ampere Lite detected: Sodium+ keeps its verified OpenGL state caches and does not override undocumented Ampere Lite settings");
     }
 
     const bool registered = pl::modmenu::ModuleBuilder(
@@ -1431,9 +1579,9 @@ bool BedrockSodiumMod::enable() {
     const bool hooksReady = installHooks();
     detail::applyPersistedConfig();
     detail::applyAutomaticProfile();
-    const bool nativeHooksReady = native_render::install(arkeDetected);
+    const bool nativeHooksReady = native_render::install(arkeDetected, externalMods.catalyst);
     native_render::configure(true, arkeDetected,
-        detail::gNativeChunkCulling.load(std::memory_order_relaxed),
+        detail::nativeChunkCullingAllowed(),
         detail::gBeaconCulling.load(std::memory_order_relaxed),
         detail::gTerrainAtlasDownscale.load(std::memory_order_relaxed));
     detail::refreshSettingsSchema();
@@ -1449,16 +1597,19 @@ bool BedrockSodiumMod::enable() {
         mSelf.getLogger().warn("GL program-bind cache unavailable; it remains safely disabled");
     }
 
-    mSelf.getLogger().info("Sodium+ enabled; EGL present hook: {}; Arke compatibility: {}",
-                           hooksReady ? "ready" : "unavailable",
-                           arkeDetected ? "active" : "not needed");
+    mSelf.getLogger().info(
+        "Sodium+ enabled; EGL present hook: {}; Arke compatibility: {}; Catalyst: {}; Ampere Lite: {}",
+        hooksReady ? "ready" : "unavailable",
+        arkeDetected ? "active" : "not needed",
+        externalMods.catalyst ? "detected (yielding controls)" : "not detected",
+        externalMods.ampereLite ? "detected" : "not detected");
     return true;
 }
 
 bool BedrockSodiumMod::disable() {
     detail::gModuleEnabled.store(false, std::memory_order_relaxed);
     native_render::configure(false, detail::gArkeDetected.load(std::memory_order_relaxed),
-        detail::gNativeChunkCulling.load(std::memory_order_relaxed),
+        detail::nativeChunkCullingAllowed(),
         detail::gBeaconCulling.load(std::memory_order_relaxed),
         detail::gTerrainAtlasDownscale.load(std::memory_order_relaxed));
     detail::gActiveGlCacheMask.store(0, std::memory_order_release);
@@ -1521,11 +1672,15 @@ bool BedrockSodiumMod::installHooks() {
             &detail::gOriginalSwapBuffers);
     }
 
-    void *swapInterval = dlsym(mEglLibrary, "eglSwapInterval");
-    if (swapInterval) {
-        mSwapIntervalHook = pl::memory::HookHandle(
-            swapInterval, reinterpret_cast<void *>(&detail::swapIntervalDetour),
-            &detail::gOriginalSwapInterval);
+    // Catalyst owns its own FPS unlock/VSync control. Do not install a
+    // competing eglSwapInterval detour when Catalyst is active.
+    if (!detail::gCatalystDetected.load(std::memory_order_relaxed)) {
+        void *swapInterval = dlsym(mEglLibrary, "eglSwapInterval");
+        if (swapInterval) {
+            mSwapIntervalHook = pl::memory::HookHandle(
+                swapInterval, reinterpret_cast<void *>(&detail::swapIntervalDetour),
+                &detail::gOriginalSwapInterval);
+        }
     }
 
     void *makeCurrent = dlsym(mEglLibrary, "eglMakeCurrent");
