@@ -103,6 +103,8 @@ add_custom_target(levi_package
     COMMAND "${CMAKE_COMMAND}" -E make_directory "${LEVI_PACKAGE_MOD_DIR}/config"
     COMMAND "${CMAKE_COMMAND}" -E copy "${CMAKE_CURRENT_SOURCE_DIR}/config/config.json" "${LEVI_PACKAGE_MOD_DIR}/config/config.json"
     COMMAND "${CMAKE_COMMAND}" -E copy "${CMAKE_CURRENT_SOURCE_DIR}/config/config.schema.json" "${LEVI_PACKAGE_MOD_DIR}/config/config.schema.json"
+    COMMAND "${CMAKE_COMMAND}" -E make_directory "${LEVI_PACKAGE_MOD_DIR}/licenses"
+    COMMAND "${CMAKE_COMMAND}" -E copy "${CMAKE_CURRENT_SOURCE_DIR}/../../LICENSES/MIT-native-rendering-code.txt" "${LEVI_PACKAGE_MOD_DIR}/licenses/MIT-native-rendering-code.txt"
     COMMAND "${CMAKE_COMMAND}" -E chdir "${LEVI_PACKAGE_ROOT}" "${CMAKE_COMMAND}" -E tar "cf" "${LEVI_PACKAGE_FILE}" --format=zip "${MOD_ID}"
     DEPENDS bedrock_sodium
     COMMENT "Packaging Bedrock Sodium for LeviLauncher"
