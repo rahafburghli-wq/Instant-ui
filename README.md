@@ -5,7 +5,7 @@
 Two separate components for Minecraft Bedrock 1.26.70 and 1.26.71 on LeviLauncher Android:
 
 - **Instant UI** — resource pack that sets supported UI screen/container transition times and loading-bar animation timing to zero.
-- **Sodium+ v1** — native performance mod with device-aware profiles, editable manual settings, and lower-overhead graphics-state caches.
+- **Sodium+ v1** — native performance mod with device-aware profiles, lower-overhead graphics-state caches, and build-verified native rendering options.
 
 ## Instant UI
 
@@ -27,7 +27,7 @@ This changes UI animation timing only. It does not shorten world loading, networ
 
 ### Rendering scope
 
-Sodium+ v1 contains **no entity frustum culling**, **no chunk-material cache**, and **no chunk-renderer hooks**. Normal entity, block-entity and chunk rendering remain on Bedrock's original paths. The graphics optimizations only skip redundant graphics-state setup calls.
+Sodium+ v1 contains **no entity frustum culling**, **no chunk-material cache**, and **no replacement chunk renderer**. Android also offers an exact-build-verified native chunk-selector optimization, beacon beam culling, and optional terrain-atlas downscaling. Entity and block-entity rendering remain on Bedrock's original paths.
 
 ### Performance expectations
 
