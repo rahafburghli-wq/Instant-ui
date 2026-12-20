@@ -1319,6 +1319,22 @@ void refreshSettingsSchema() {
     addInfoNode(schema, "override_status", "automatic", "Control status",
                 overrideStatus);
 
+    std::string compatibilityStatus;
+    if (gCatalystDetected.load(std::memory_order_relaxed)) {
+        compatibilityStatus +=
+            "Catalyst detected: it owns FPS unlock/VSync and render-distance controls; "
+            "Sodium+ yields those controls and does not replace Bedrock's chunk selector. ";
+    }
+    if (gAmpereLiteDetected.load(std::memory_order_relaxed)) {
+        compatibilityStatus +=
+            "Ampere Lite detected: Sodium+ leaves its undocumented controls untouched.";
+    }
+    if (compatibilityStatus.empty()) {
+        compatibilityStatus = "No Catalyst or Ampere Lite package was detected in the active mods folder.";
+    }
+    addInfoNode(schema, "external_mod_compatibility", "automatic",
+                "Other performance mods", compatibilityStatus);
+
     pl::modmenu::ConfigNodeV2 fpsNode;
     fpsNode.id = "show_fps";
     fpsNode.key = "show_fps";
@@ -1364,7 +1380,9 @@ void refreshSettingsSchema() {
     vsyncNode.key = "disable_vsync";
     vsyncNode.category = "graphics";
     vsyncNode.title = "Disable VSync";
-    vsyncNode.description = "May raise uncapped FPS, but can increase battery use, heat and frame-time variance.";
+    vsyncNode.description = gCatalystDetected.load(std::memory_order_relaxed)
+        ? "Catalyst is detected and owns FPS unlock/VSync control. This Sodium+ override is temporarily yielded to avoid competing swap-interval changes."
+        : "May raise uncapped FPS, but can increase battery use, heat and frame-time variance.";
     vsyncNode.type = pl::modmenu::ConfigControlTypeV2::Toggle;
     vsyncNode.defaultValue = "false";
     vsyncNode.currentValue = gDisableVsync.load(std::memory_order_relaxed) ? "true" : "false";
@@ -1393,7 +1411,9 @@ void refreshSettingsSchema() {
     addInfoNode(schema, "native_render_status", "graphics", "Native rendering support",
                 native_render::status());
     addToggleNode(schema, "native_chunk_culling", "graphics", "Native chunk culling",
-        "Use Bedrock's Perspective chunk selector instead of its Manhattan selector. This does not change render distance and only activates on the exact verified game build.",
+        gCatalystDetected.load(std::memory_order_relaxed)
+            ? "Saved preference is ON, but Catalyst is detected. Sodium+ yields the chunk selector to Catalyst to avoid overlapping renderer controls."
+            : "Use Bedrock's Perspective chunk selector instead of its Manhattan selector. This does not change render distance and only activates on the exact verified game build.",
         gNativeChunkCulling.load(std::memory_order_relaxed));
     addToggleNode(schema, "beacon_culling", "graphics", "Beacon culling",
         "Skip verified distant beacon beam segments beyond 16 horizontal blocks. Only activates on the exact verified game build.",
