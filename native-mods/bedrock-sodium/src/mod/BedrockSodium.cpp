@@ -1579,7 +1579,7 @@ bool BedrockSodiumMod::enable() {
     const bool hooksReady = installHooks();
     detail::applyPersistedConfig();
     detail::applyAutomaticProfile();
-    const bool nativeHooksReady = native_render::install(arkeDetected);
+    const bool nativeHooksReady = native_render::install(arkeDetected, externalMods.catalyst);
     native_render::configure(true, arkeDetected,
         detail::nativeChunkCullingAllowed(),
         detail::gBeaconCulling.load(std::memory_order_relaxed),
@@ -1672,11 +1672,15 @@ bool BedrockSodiumMod::installHooks() {
             &detail::gOriginalSwapBuffers);
     }
 
-    void *swapInterval = dlsym(mEglLibrary, "eglSwapInterval");
-    if (swapInterval) {
-        mSwapIntervalHook = pl::memory::HookHandle(
-            swapInterval, reinterpret_cast<void *>(&detail::swapIntervalDetour),
-            &detail::gOriginalSwapInterval);
+    // Catalyst owns its own FPS unlock/VSync control. Do not install a
+    // competing eglSwapInterval detour when Catalyst is active.
+    if (!detail::gCatalystDetected.load(std::memory_order_relaxed)) {
+        void *swapInterval = dlsym(mEglLibrary, "eglSwapInterval");
+        if (swapInterval) {
+            mSwapIntervalHook = pl::memory::HookHandle(
+                swapInterval, reinterpret_cast<void *>(&detail::swapIntervalDetour),
+                &detail::gOriginalSwapInterval);
+        }
     }
 
     void *makeCurrent = dlsym(mEglLibrary, "eglMakeCurrent");
