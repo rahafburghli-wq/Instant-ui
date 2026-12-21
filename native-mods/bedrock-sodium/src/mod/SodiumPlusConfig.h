@@ -26,6 +26,7 @@ struct SodiumPlusConfig {
     bool vertex_array_bind_cache = true;
     bool manual_framebuffer_cache_override = false;
     bool framebuffer_bind_cache = true;
+    bool fast_leaves = true;
 };
 
 } // namespace bedrock_sodium
@@ -74,6 +75,8 @@ template <> struct Schema<bedrock_sodium::SodiumPlusConfig> {
             return {"Manual Framebuffer Cache Override", "Legacy setting; ignored because the Framebuffer Bind Cache is locked ON."};
         if (name == "framebuffer_bind_cache")
             return {"Framebuffer Bind Cache", "Skip repeated OpenGL framebuffer binds when the cache is available and safe."};
+        if (name == "fast_leaves")
+            return {"Fast Leaves", "Use opaque Bedrock leaves to reduce transparent-leaf rendering work. Applied before the next Minecraft startup."};
         return {};
     }
 };
