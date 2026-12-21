@@ -114,6 +114,12 @@
       "description": "Skip repeated OpenGL framebuffer binds when the cache is available and safe.",
       "type": "boolean",
       "default": true
+    },
+    "fast_leaves": {
+      "title": "Fast Leaves",
+      "description": "Use opaque Bedrock leaves to reduce transparent-leaf rendering work. Applied before the next Minecraft startup.",
+      "type": "boolean",
+      "default": true
     }
   },
   "required": [
