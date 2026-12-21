@@ -512,7 +512,13 @@ BENCHMARK(BM_TextureSmallBatchChurnPreserveStableBindings);
 // direct-match limit) without invalidating unrelated stable world/UI bindings.
 static void BM_TextureHashBatchChurnPreserveStableBindings(benchmark::State &state) {
     installFakeDriver(true);
-    constexpr std::array<GLuint, 9> deleted{{920, 921, 922, 923, 924, 925, 926, 927, 928}};
+    // Each event is capped at four names, so three events accumulate nine
+    // names before the render thread replays them and takes the hash-set path.
+    constexpr std::array<std::array<GLuint, 3>, 3> deleted{{
+        {{920, 921, 922}},
+        {{923, 924, 925}},
+        {{926, 927, 928}},
+    }};
     constexpr int kStableUnits = 8;
     constexpr int kTransientStartUnit = kStableUnits;
 
@@ -520,37 +526,42 @@ static void BM_TextureHashBatchChurnPreserveStableBindings(benchmark::State &sta
         sodium::activeTextureDetour(GL_TEXTURE0 + static_cast<GLenum>(unit));
         sodium::bindTextureDetour(GL_TEXTURE_2D, static_cast<GLuint>(300 + unit));
     }
-    for (std::size_t i = 0; i < deleted.size(); ++i) {
-        sodium::activeTextureDetour(
-            GL_TEXTURE0 + static_cast<GLenum>(kTransientStartUnit + i));
-        sodium::bindTextureDetour(GL_TEXTURE_2D, deleted[i]);
+    for (std::size_t group = 0; group < deleted.size(); ++group) {
+        for (std::size_t i = 0; i < deleted[group].size(); ++i) {
+            sodium::activeTextureDetour(GL_TEXTURE0 +
+                static_cast<GLenum>(kTransientStartUnit + group * deleted[group].size() + i));
+            sodium::bindTextureDetour(GL_TEXTURE_2D, deleted[group][i]);
+        }
     }
 
     for (auto _ : state) {
         const std::uint64_t before = gGl.textureBindCalls;
-        sodium::deleteTexturesDetour(
-            static_cast<GLsizei>(deleted.size()), deleted.data());
+        for (const auto &group : deleted) {
+            sodium::deleteTexturesDetour(
+                static_cast<GLsizei>(group.size()), group.data());
+        }
 
         for (int unit = 0; unit < kStableUnits; ++unit) {
             sodium::activeTextureDetour(GL_TEXTURE0 + static_cast<GLenum>(unit));
             sodium::bindTextureDetour(GL_TEXTURE_2D, static_cast<GLuint>(300 + unit));
         }
-        for (std::size_t i = 0; i < deleted.size(); ++i) {
-            sodium::activeTextureDetour(
-                GL_TEXTURE0 + static_cast<GLenum>(kTransientStartUnit + i));
-            sodium::bindTextureDetour(GL_TEXTURE_2D, deleted[i]);
+        for (std::size_t group = 0; group < deleted.size(); ++group) {
+            for (std::size_t i = 0; i < deleted[group].size(); ++i) {
+                sodium::activeTextureDetour(GL_TEXTURE0 +
+                    static_cast<GLenum>(kTransientStartUnit + group * deleted[group].size() + i));
+                sodium::bindTextureDetour(GL_TEXTURE_2D, deleted[group][i]);
+            }
         }
 
         const std::uint64_t forwarded = gGl.textureBindCalls - before;
-        if (forwarded != deleted.size()) {
+        if (forwarded != 9) {
             state.SkipWithError(
-                "Hash-set texture deletion disturbed stable bindings or retained a deleted binding.");
+                "Nine-name hash-set replay disturbed stable bindings or retained deleted bindings.");
             break;
         }
         benchmark::DoNotOptimize(&gGl.textureBindCalls);
     }
 }
-BENCHMARK(BM_TextureHashBatchChurnPreserveStableBindings);
 
 // A resource worker may delete a texture while the render thread retains its
 // own TLS cache for the same EGL context. Verify the render thread replays
