@@ -1,4 +1,4 @@
-# Sodium+ v1 (ARM64 LeviPack)
+# Sodium+ v5.0.0 candidate (Android ARM64 LeviPack)
 
 Native Bedrock/LeviLauncher performance mod with always-on supported GL skips and device-aware VSync control.
 
