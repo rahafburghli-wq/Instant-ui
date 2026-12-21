@@ -43,6 +43,8 @@ using GlBindVertexArrayFn = void (*)(GLuint);
 using GlDeleteVertexArraysFn = void (*)(GLsizei, const GLuint *);
 using GlBindFramebufferFn = void (*)(GLenum, GLuint);
 using GlDeleteFramebuffersFn = void (*)(GLsizei, const GLuint *);
+using GlBindRenderbufferFn = void (*)(GLenum, GLuint);
+using GlDeleteRenderbuffersFn = void (*)(GLsizei, const GLuint *);
 using GlEnableFn = void (*)(GLenum);
 using GlDisableFn = void (*)(GLenum);
 
@@ -76,6 +78,8 @@ std::atomic<bool> gVertexArrayBindCache{false};
 std::atomic<bool> gVertexArrayBindCacheReady{false};
 std::atomic<bool> gFramebufferBindCache{false};
 std::atomic<bool> gFramebufferBindCacheReady{false};
+std::atomic<bool> gRenderbufferBindCache{false};
+std::atomic<bool> gRenderbufferBindCacheReady{false};
 std::atomic<bool> gPipelineStateCache{false};
 std::atomic<bool> gPipelineStateCacheReady{false};
 std::atomic<bool> gAutoOptimize{true};
@@ -336,6 +340,7 @@ SodiumPlusConfig configSnapshotFromRuntime() {
     config.vertex_array_bind_cache = gVertexArrayBindCache.load(std::memory_order_relaxed);
     config.manual_framebuffer_cache_override = gManualFramebufferCacheOverride.load(std::memory_order_relaxed);
     config.framebuffer_bind_cache = gFramebufferBindCache.load(std::memory_order_relaxed);
+    config.renderbuffer_bind_cache = gRenderbufferBindCache.load(std::memory_order_relaxed);
     config.fast_leaves = gFastLeaves.load(std::memory_order_relaxed);
     return config;
 }
@@ -385,18 +390,21 @@ void applyPersistedConfig() {
     gBufferBindCache.store(true, std::memory_order_relaxed);
     gVertexArrayBindCache.store(true, std::memory_order_relaxed);
     gFramebufferBindCache.store(true, std::memory_order_relaxed);
+    gRenderbufferBindCache.store(true, std::memory_order_relaxed);
     gFastLeaves.store(config.fast_leaves, std::memory_order_relaxed);
 }
 
 std::atomic<std::uint64_t> gArrayBufferCacheEpoch{1};
 std::atomic<std::uint64_t> gVertexArrayCacheEpoch{1};
 std::atomic<std::uint64_t> gFramebufferCacheEpoch{1};
+std::atomic<std::uint64_t> gRenderbufferCacheEpoch{1};
 std::atomic<std::uint64_t> gCapabilityStateEpoch{1};
 std::atomic<std::uint64_t> gSkippedProgramBinds{0};
 std::atomic<std::uint64_t> gSkippedTextureCalls{0};
 std::atomic<std::uint64_t> gSkippedBufferCalls{0};
 std::atomic<std::uint64_t> gSkippedVertexArrayCalls{0};
 std::atomic<std::uint64_t> gSkippedFramebufferCalls{0};
+std::atomic<std::uint64_t> gSkippedRenderbufferCalls{0};
 std::atomic<float> gFps{0.0f};
 std::atomic<float> gFrameMilliseconds{0.0f};
 std::atomic<bool> gTrackGlStats{false};
@@ -411,6 +419,7 @@ void bumpAllGlCacheEpochs() noexcept {
     gArrayBufferCacheEpoch.fetch_add(1, std::memory_order_acq_rel);
     gVertexArrayCacheEpoch.fetch_add(1, std::memory_order_acq_rel);
     gFramebufferCacheEpoch.fetch_add(1, std::memory_order_acq_rel);
+    gRenderbufferCacheEpoch.fetch_add(1, std::memory_order_acq_rel);
     gCapabilityStateEpoch.fetch_add(1, std::memory_order_acq_rel);
 }
 
@@ -419,7 +428,8 @@ constexpr std::uint32_t kTextureBindCacheMask = 1u << 1;
 constexpr std::uint32_t kBufferBindCacheMask = 1u << 2;
 constexpr std::uint32_t kVertexArrayBindCacheMask = 1u << 3;
 constexpr std::uint32_t kFramebufferBindCacheMask = 1u << 4;
-constexpr std::uint32_t kPipelineStateCacheMask = 1u << 5;
+constexpr std::uint32_t kRenderbufferBindCacheMask = 1u << 5;
+constexpr std::uint32_t kPipelineStateCacheMask = 1u << 6;
 std::atomic<std::uint32_t> gActiveGlCacheMask{0};
 
 void refreshActiveGlCacheMask() noexcept {
@@ -451,6 +461,10 @@ void refreshActiveGlCacheMask() noexcept {
             gFramebufferBindCache.load(std::memory_order_relaxed) &&
             gFramebufferBindCacheReady.load(std::memory_order_acquire))
             mask |= kFramebufferBindCacheMask;
+        if (cacheAllowed &&
+            gRenderbufferBindCache.load(std::memory_order_relaxed) &&
+            gRenderbufferBindCacheReady.load(std::memory_order_acquire))
+            mask |= kRenderbufferBindCacheMask;
         if (cacheAllowed &&
             gPipelineStateCache.load(std::memory_order_relaxed) &&
             gPipelineStateCacheReady.load(std::memory_order_acquire))
@@ -486,6 +500,8 @@ void *gOriginalBindVertexArray{};
 void *gOriginalDeleteVertexArrays{};
 void *gOriginalBindFramebuffer{};
 void *gOriginalDeleteFramebuffers{};
+void *gOriginalBindRenderbuffer{};
+void *gOriginalDeleteRenderbuffers{};
 void *gOriginalEnable{};
 void *gOriginalDisable{};
 
@@ -535,6 +551,7 @@ struct CapabilityStateCache {
 thread_local SimpleBindingCache tArrayBufferCache;
 thread_local SimpleBindingCache tVertexArrayCache;
 thread_local FramebufferCache tFramebufferCache;
+thread_local SimpleBindingCache tRenderbufferCache;
 thread_local CapabilityStateCache tCapabilityStateCache;
 
 thread_local EGLContext tCurrentEglContext{EGL_NO_CONTEXT};
@@ -929,6 +946,7 @@ void invalidateGlStateCaches() {
     tArrayBufferCache.valid = false;
     tVertexArrayCache.valid = false;
     tFramebufferCache.valid = false;
+    tRenderbufferCache.valid = false;
     tCapabilityStateCache.valid.fill(false);
 }
 
@@ -1023,6 +1041,43 @@ void deleteVertexArraysDetour(GLsizei count, const GLuint *arrays) {
             tVertexArrayCache.valid = false;
         }
     }
+}
+
+bool renderbufferCacheRequested() {
+    return glCacheEnabled(kRenderbufferBindCacheMask);
+}
+void bindRenderbufferDetour(GLenum target, GLuint renderbuffer) {
+    const auto original = functionFrom<GlBindRenderbufferFn>(gOriginalBindRenderbuffer);
+    if (!original) return;
+    if (target != GL_RENDERBUFFER || !renderbufferCacheRequested()) {
+        original(target, renderbuffer);
+        return;
+    }
+    if (!resetSimpleBindingCache(tRenderbufferCache, GL_RENDERBUFFER_BINDING,
+                                 gRenderbufferCacheEpoch)) {
+        original(target, renderbuffer);
+        return;
+    }
+    if (tRenderbufferCache.value == renderbuffer) {
+        if (gTrackGlStats.load(std::memory_order_relaxed))
+            gSkippedRenderbufferCalls.fetch_add(1, std::memory_order_relaxed);
+        return;
+    }
+    original(target, renderbuffer);
+    tRenderbufferCache.value = renderbuffer;
+    tRenderbufferCache.valid = true;
+}
+void deleteRenderbuffersDetour(GLsizei count, const GLuint *renderbuffers) {
+    const auto original = functionFrom<GlDeleteRenderbuffersFn>(gOriginalDeleteRenderbuffers);
+    if (!original) return;
+    original(count, renderbuffers);
+    if (count <= 0 || renderbuffers == nullptr) return;
+
+    // Renderbuffer names may be deleted by a resource worker while another
+    // thread holds a TLS binding cache for a shared EGL context. Advancing the
+    // shared epoch makes every thread re-query the real binding before a skip.
+    gRenderbufferCacheEpoch.fetch_add(1, std::memory_order_acq_rel);
+    tRenderbufferCache.valid = false;
 }
 
 bool framebufferCacheRequested() {
@@ -1236,6 +1291,7 @@ void applyAutomaticProfile() {
         gBufferBindCache.store(true, std::memory_order_relaxed);
         gVertexArrayBindCache.store(true, std::memory_order_relaxed);
         gFramebufferBindCache.store(true, std::memory_order_relaxed);
+        gRenderbufferBindCache.store(true, std::memory_order_relaxed);
         const bool maximumFps = profile.tier == optimizer::Tier::High;
         if (!gManualVsyncOverride.load(std::memory_order_relaxed) &&
             !gCatalystDetected.load(std::memory_order_relaxed)) {
@@ -1309,6 +1365,11 @@ void onConfigChanged(std::string_view, std::string_view key,
         // This implemented skip preference is locked ON; runtime safety gates
         // still decide whether the corresponding hook may execute.
         gFramebufferBindCache.store(true, std::memory_order_relaxed);
+        invalidateGlStateCaches();
+    } else if (key == "renderbuffer_bind_cache") {
+        // This implemented skip preference is locked ON; activation still
+        // requires both bind/delete hooks and a tracked EGL context.
+        gRenderbufferBindCache.store(true, std::memory_order_relaxed);
         invalidateGlStateCaches();
     } else if (key == "auto_optimize") {
         gAutoOptimize.store(true, std::memory_order_relaxed);
@@ -1559,7 +1620,8 @@ void refreshSettingsSchema() {
         " | Buffer: " + availability(gBufferBindCacheReady.load(std::memory_order_acquire)) +
         " | Vertex array: " + availability(gVertexArrayBindCacheReady.load(std::memory_order_acquire)) +
         " | Framebuffer: " + availability(gFramebufferBindCacheReady.load(std::memory_order_acquire)) +
-        ". All five supported skip preferences are locked ON. A skip runs only when its complete hook set is available, GL State-Call Culling is on, and Arke is not detected.";
+        " | Renderbuffer: " + availability(gRenderbufferBindCacheReady.load(std::memory_order_acquire)) +
+        ". All six supported skip preferences are locked ON. A skip runs only when its complete hook set is available, GL State-Call Culling is on, and Arke is not detected.";
     addInfoNode(schema, "cache_hook_availability", "graphics", "Cache hook availability",
                 cacheHookStatus);
 
@@ -1624,8 +1686,20 @@ void refreshSettingsSchema() {
     framebufferNode.hasCurrentValue = true;
     schema.node(std::move(framebufferNode));
 
+    pl::modmenu::ConfigNodeV2 renderbufferNode;
+    renderbufferNode.id = "renderbuffer_bind_cache";
+    renderbufferNode.key = "renderbuffer_bind_cache";
+    renderbufferNode.category = "graphics";
+    renderbufferNode.title = "Skip redundant GL renderbuffer binds";
+    renderbufferNode.description = "Always ON preference. Skips repeated glBindRenderbuffer calls only when both bind/delete hooks and EGL context tracking are ready, and Arke is not detected.";
+    renderbufferNode.type = pl::modmenu::ConfigControlTypeV2::Toggle;
+    renderbufferNode.defaultValue = "true";
+    renderbufferNode.currentValue = gRenderbufferBindCache.load(std::memory_order_relaxed) ? "true" : "false";
+    renderbufferNode.hasCurrentValue = true;
+    schema.node(std::move(renderbufferNode));
+
     addInfoNode(schema, "profile_policy", "automatic", "How the profile works",
-                "The five implemented GL skip preferences remain ON. Native chunk and beacon optimizations require the exact verified game build and compatible renderer. Terrain atlas downscaling is optional and OFF by default; VSync remains separately controlled.");
+                "The six implemented GL skip preferences remain ON. Native chunk and beacon optimizations require the exact verified game build and compatible renderer. Terrain atlas downscaling is optional and OFF by default; VSync remains separately controlled.");
 
     pl::modmenu::setConfigSchemaJson(ModuleId, schema.toJson());
 }
@@ -1892,6 +1966,18 @@ bool BedrockSodiumMod::installHooks() {
             deleteFramebuffers, reinterpret_cast<void *>(&detail::deleteFramebuffersDetour),
             &detail::gOriginalDeleteFramebuffers);
     }
+    void *bindRenderbuffer = detail::findSymbol(mGlesLibrary, mGlesFallbackLibrary, "glBindRenderbuffer");
+    if (bindRenderbuffer) {
+        mBindRenderbufferHook = pl::memory::HookHandle(
+            bindRenderbuffer, reinterpret_cast<void *>(&detail::bindRenderbufferDetour),
+            &detail::gOriginalBindRenderbuffer);
+    }
+    void *deleteRenderbuffers = detail::findSymbol(mGlesLibrary, mGlesFallbackLibrary, "glDeleteRenderbuffers");
+    if (deleteRenderbuffers) {
+        mDeleteRenderbuffersHook = pl::memory::HookHandle(
+            deleteRenderbuffers, reinterpret_cast<void *>(&detail::deleteRenderbuffersDetour),
+            &detail::gOriginalDeleteRenderbuffers);
+    }
     // Deliberately leave glEnable/glDisable unhooked on Android. UI/menu
     // screens issue many capability toggles; routing every one through a
     // detour can cost more CPU than the redundant-call cache saves. Other
@@ -1907,11 +1993,14 @@ bool BedrockSodiumMod::installHooks() {
         mDeleteVertexArraysHook.installed();
     const bool framebufferCacheHooksReady = contextHooksReady && mBindFramebufferHook.installed() &&
         mDeleteFramebuffersHook.installed();
+    const bool renderbufferCacheHooksReady = contextHooksReady && mBindRenderbufferHook.installed() &&
+        mDeleteRenderbuffersHook.installed();
     detail::gProgramBindCacheReady.store(programCacheHooksReady, std::memory_order_release);
     detail::gTextureBindCacheReady.store(textureCacheHooksReady, std::memory_order_release);
     detail::gBufferBindCacheReady.store(bufferCacheHooksReady, std::memory_order_release);
     detail::gVertexArrayBindCacheReady.store(vertexArrayCacheHooksReady, std::memory_order_release);
     detail::gFramebufferBindCacheReady.store(framebufferCacheHooksReady, std::memory_order_release);
+    detail::gRenderbufferBindCacheReady.store(renderbufferCacheHooksReady, std::memory_order_release);
     detail::gPipelineStateCache.store(false, std::memory_order_relaxed);
     detail::gPipelineStateCacheReady.store(false, std::memory_order_release);
     detail::refreshActiveGlCacheMask();
@@ -1920,6 +2009,7 @@ bool BedrockSodiumMod::installHooks() {
     if (!bufferCacheHooksReady) mSelf.getLogger().warn("Array-buffer cache unavailable: required hooks did not all install");
     if (!vertexArrayCacheHooksReady) mSelf.getLogger().warn("Vertex-array cache unavailable: required hooks did not all install");
     if (!framebufferCacheHooksReady) mSelf.getLogger().warn("Framebuffer cache unavailable: required hooks did not all install");
+    if (!renderbufferCacheHooksReady) mSelf.getLogger().warn("Renderbuffer cache unavailable: required hooks did not all install");
     return mSwapBuffersHook.installed();
 }
 
@@ -1940,6 +2030,8 @@ void BedrockSodiumMod::removeHooks() {
     mDeleteVertexArraysHook.reset();
     mBindFramebufferHook.reset();
     mDeleteFramebuffersHook.reset();
+    mBindRenderbufferHook.reset();
+    mDeleteRenderbuffersHook.reset();
     mEnableHook.reset();
     mDisableHook.reset();
 
@@ -1959,6 +2051,8 @@ void BedrockSodiumMod::removeHooks() {
     detail::gOriginalDeleteVertexArrays = nullptr;
     detail::gOriginalBindFramebuffer = nullptr;
     detail::gOriginalDeleteFramebuffers = nullptr;
+    detail::gOriginalBindRenderbuffer = nullptr;
+    detail::gOriginalDeleteRenderbuffers = nullptr;
     detail::gOriginalEnable = nullptr;
     detail::gOriginalDisable = nullptr;
     detail::gPipelineStateCache.store(false, std::memory_order_relaxed);
@@ -1968,6 +2062,7 @@ void BedrockSodiumMod::removeHooks() {
     detail::gBufferBindCacheReady.store(false, std::memory_order_release);
     detail::gVertexArrayBindCacheReady.store(false, std::memory_order_release);
     detail::gFramebufferBindCacheReady.store(false, std::memory_order_release);
+    detail::gRenderbufferBindCacheReady.store(false, std::memory_order_release);
     detail::refreshActiveGlCacheMask();
     detail::invalidateGlStateCaches();
 }
@@ -2030,6 +2125,7 @@ void BedrockSodiumMod::refreshOverlay() {
     const std::uint64_t bufferSkips = detail::gSkippedBufferCalls.load(std::memory_order_relaxed);
     const std::uint64_t vertexArraySkips = detail::gSkippedVertexArrayCalls.load(std::memory_order_relaxed);
     const std::uint64_t framebufferSkips = detail::gSkippedFramebufferCalls.load(std::memory_order_relaxed);
+    const std::uint64_t renderbufferSkips = detail::gSkippedRenderbufferCalls.load(std::memory_order_relaxed);
     const bool programCacheEnabled = detail::gProgramBindCache.load(std::memory_order_relaxed) &&
         detail::gProgramBindCacheReady.load(std::memory_order_relaxed);
     const bool textureCacheEnabled = detail::gTextureBindCache.load(std::memory_order_relaxed) &&
@@ -2040,17 +2136,21 @@ void BedrockSodiumMod::refreshOverlay() {
         detail::gVertexArrayBindCacheReady.load(std::memory_order_relaxed);
     const bool framebufferCacheEnabled = detail::gFramebufferBindCache.load(std::memory_order_relaxed) &&
         detail::gFramebufferBindCacheReady.load(std::memory_order_relaxed);
-    char overlayText[256]{};
+    const bool renderbufferCacheEnabled = detail::gRenderbufferBindCache.load(std::memory_order_relaxed) &&
+        detail::gRenderbufferBindCacheReady.load(std::memory_order_relaxed);
+    char overlayText[320]{};
     if (fps > 0.0f && detail::gShowGlStats.load(std::memory_order_relaxed)) {
         std::snprintf(overlayText, sizeof(overlayText),
-                      "Sodium+ | %.0f FPS | %.2f ms | GL skips P/T/B/V/F: %llu/%llu/%llu/%llu/%llu | %s",
+                      "Sodium+ | %.0f FPS | %.2f ms | GL skips P/T/B/V/F/R: %llu/%llu/%llu/%llu/%llu/%llu | %s",
                       fps, frameMs, static_cast<unsigned long long>(programSkips),
                       static_cast<unsigned long long>(textureSkips),
                       static_cast<unsigned long long>(bufferSkips),
                       static_cast<unsigned long long>(vertexArraySkips),
                       static_cast<unsigned long long>(framebufferSkips),
+                      static_cast<unsigned long long>(renderbufferSkips),
                       (programCacheEnabled || textureCacheEnabled || bufferCacheEnabled ||
-                       vertexArrayCacheEnabled || framebufferCacheEnabled) ? "cache:on" : "cache:off");
+                       vertexArrayCacheEnabled || framebufferCacheEnabled ||
+                       renderbufferCacheEnabled) ? "cache:on" : "cache:off");
     } else if (fps > 0.0f) {
         std::snprintf(overlayText, sizeof(overlayText),
                       "Sodium+ | %.0f FPS | %.2f ms", fps, frameMs);
