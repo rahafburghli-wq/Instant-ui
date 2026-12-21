@@ -5,7 +5,7 @@
 Two separate components for Minecraft Bedrock 1.26.70 and 1.26.71 on LeviLauncher Android:
 
 - **Instant UI** — resource pack that sets supported UI screen/container transition times and loading-bar animation timing to zero.
-- **Sodium+ v1** — native performance mod with device-aware profiles, lower-overhead graphics-state caches, and build-verified native rendering options.
+- **Sodium+ v5.0.0 candidate** — native performance mod with device-aware profiles, lower-overhead graphics-state caches, and build-verified native rendering options.
 
 ## Instant UI
 
@@ -16,7 +16,7 @@ Build and test with Python 3.10+:
 
 This changes UI animation timing only. It does not shorten world loading, network delays, server responses, resource downloads or Minecraft initialization.
 
-## Sodium+ v1
+## Sodium+ v5.0.0 candidate
 
 - **Android ARM64:** LeviLauncher native preloader for Bedrock 1.26.70 and 1.26.71 (`1.26.7*` manifest prefix), packaged as a `.levipack`; LeviMC also receives a matching `.mcmod` catalog package.
 - **Windows x64:** LeviLamina 26.60.x / Minecraft client 1.26.60.5, packaged as a ZIP with its own `icon.png` and manifest icon entry.
