@@ -1583,7 +1583,7 @@ void refreshSettingsSchema() {
     stateCullNode.key = "state_call_culling";
     stateCullNode.category = "hud";
     stateCullNode.title = "Optimize HUD / UI graphics state";
-    stateCullNode.description = "Always ON. Requests all five implemented GL state skips across the renderer; each one only runs when its full hook set is ready and Arke is not detected.";
+    stateCullNode.description = "Always ON. Requests all six implemented GL state skips across the renderer; each one only runs when its full hook set is ready and Arke is not detected.";
     stateCullNode.type = pl::modmenu::ConfigControlTypeV2::Toggle;
     stateCullNode.defaultValue = "true";
     stateCullNode.currentValue = gStateCallCulling.load(std::memory_order_relaxed) ? "true" : "false";
@@ -1591,7 +1591,7 @@ void refreshSettingsSchema() {
     schema.node(std::move(stateCullNode));
 
     addInfoNode(schema, "hud_ui_optimization_scope", "hud", "HUD / UI optimization scope",
-                "Always-on preferences request all five implemented GL state skips on every device tier. HUD/menu passes may benefit when they repeat states. Actual activation still requires complete hooks; Arke keeps the GL caches inactive for shader compatibility. This does not reduce widget redraws or draw counts.");
+                "Always-on preferences request all six implemented GL state skips on every device tier. HUD/menu passes may benefit when they repeat states. Actual activation still requires complete hooks; Arke keeps the GL caches inactive for shader compatibility. This does not reduce widget redraws or draw counts.");
 
     addInfoNode(schema, "pipeline_state_cache_scope", "graphics",
                 "Additional graphics-state caching",
@@ -1608,8 +1608,8 @@ void refreshSettingsSchema() {
 
     addInfoNode(schema, "shader_compatibility", "graphics", "Shader-mod compatibility",
                 gArkeDetected.load(std::memory_order_relaxed)
-                    ? "Arke detected: all five skip preferences remain ON, but their OpenGL ES hooks are kept inactive to protect Arke's shader renderer. Vulkan rendering uses a different API; these GL skips do not optimize Vulkan."
-                    : "If Arke is installed, Sodium+ keeps its OpenGL ES state caches inactive for shader compatibility. The five preferences remain ON; Vulkan rendering needs a separate Vulkan-specific optimization path.");
+                    ? "Arke detected: all six skip preferences remain ON, but their OpenGL ES hooks are kept inactive to protect Arke's shader renderer. Vulkan rendering uses a different API; these GL skips do not optimize Vulkan."
+                    : "If Arke is installed, Sodium+ keeps its OpenGL ES state caches inactive for shader compatibility. The six preferences remain ON; Vulkan rendering needs a separate Vulkan-specific optimization path.");
 
     const auto availability = [](bool ready) {
         return ready ? "available" : "unavailable";
