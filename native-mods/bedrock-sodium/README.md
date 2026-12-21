@@ -10,7 +10,7 @@ Sodium+ scans Android manufacturer/model, SoC/board, total RAM and online CPU co
 
 - Every tier requests all six implemented GL skip caches ON. A cache actually executes only when its complete hook set is installed and Arke is not detected.
 - Maximum FPS tier: at least 5 GiB reported RAM and 8 online cores. This tier also requests uncapped presentation (VSync off) to preserve peak FPS.
-- Balanced and Conservative tiers preserve normal VSync pacing. You can manually enable or disable VSync, but the five GL skip preferences stay locked ON.
+- Balanced and Conservative tiers preserve normal VSync pacing. You can manually enable or disable VSync, but the six GL skip preferences stay locked ON.
 
 Device tier now controls VSync behaviour only; it does not turn supported GL skip preferences off. Monitor temperature and frame-time stability when testing demanding worlds or background apps.
 
