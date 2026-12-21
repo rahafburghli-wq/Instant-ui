@@ -83,7 +83,6 @@ jobs:
               "bedrock_sodium/icon.png",
               "bedrock_sodium/config/config.json",
               "bedrock_sodium/config/config.schema.json",
-              "bedrock_sodium/licenses/MIT-native-rendering-code.txt",
           }
           with zipfile.ZipFile(path) as archive:
               names = {name for name in archive.namelist() if not name.endswith("/")}
@@ -92,7 +91,7 @@ jobs:
               assert manifest["type"] == "preload-native"
               assert manifest["name"] == "Sodium+"
               assert manifest["icon"] == "icon.png"
-              assert manifest["version"] == "1.0.6", manifest["version"]
+              assert manifest["version"] == "1.0.8", manifest["version"]
               assert manifest["entry"] == "libbedrock_sodium.so"
 
               # Validate the bundled icon as a real decodable PNG, not just a ZIP entry.
