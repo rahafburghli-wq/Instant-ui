@@ -11,6 +11,10 @@ on:
       - ".github/workflows/release.yml"
       - ".github/workflows/release-sodium-only.yml"
       - "lip.toml"
+      - "manifest.json"
+      - "ui/**"
+      - "tests/**"
+      - "tools/**"
   pull_request:
     branches: [main]
     paths:
@@ -19,6 +23,10 @@ on:
       - ".github/workflows/build-sodium-plus-levilamina.yml"
       - ".github/workflows/build-bedrock-sodium.yml"
       - "lip.toml"
+      - "manifest.json"
+      - "ui/**"
+      - "tests/**"
+      - "tools/**"
   workflow_dispatch:
 
 permissions:
@@ -30,6 +38,32 @@ env:
   PRELOADER_COMMIT: cc08b40a31471d3e2dedb267f5f17b28da2b0604
 
 jobs:
+  build-instant-ui:
+    name: Build Instant UI resource pack (Bedrock 1.26.70)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Validate source and tests
+        run: python -m unittest discover -s tests -v
+
+      - name: Build and validate Instant UI mcpack
+        run: python tools/build_pack.py
+
+      - name: Upload Instant UI resource pack
+        uses: actions/upload-artifact@v4
+        with:
+          name: sodium-plus-instant-ui-mcpack
+          path: dist/InstantUI-Bedrock-1.26.70.mcpack
+          if-no-files-found: error
+          retention-days: 7
+
   build-android:
     name: Build Android ARM64 LeviPack (Bedrock 1.26.70 + 1.26.71)
     runs-on: ubuntu-latest
@@ -295,11 +329,17 @@ jobs:
   publish:
     if: github.event_name == 'push'
     name: Publish combined Sodium+ v5.0.0 release
-    needs: [build-android, build-windows]
+    needs: [build-instant-ui, build-android, build-windows]
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
+      - name: Download Instant UI resource pack
+        uses: actions/download-artifact@v4
+        with:
+          name: sodium-plus-instant-ui-mcpack
+          path: dist/instant-ui
+
       - name: Download Android LeviPack
         uses: actions/download-artifact@v4
         with:
@@ -322,9 +362,11 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          test -s dist/instant-ui/InstantUI-Bedrock-1.26.70.mcpack
           test -s dist/android/sodium-plus-v1-arm64-v8a.levipack
           test -s dist/android-catalog/sodium-plus-v1-android-arm64.mcmod
           test -s dist/windows/sodium-plus-v1-windows-x64-levilamina.zip
+          unzip -t dist/instant-ui/InstantUI-Bedrock-1.26.70.mcpack
           unzip -t dist/android/sodium-plus-v1-arm64-v8a.levipack
           unzip -t dist/android-catalog/sodium-plus-v1-android-arm64.mcmod
           unzip -t dist/windows/sodium-plus-v1-windows-x64-levilamina.zip
@@ -341,11 +383,14 @@ jobs:
           overwrite_files: true
           fail_on_unmatched_files: true
           files: |
+            dist/instant-ui/InstantUI-Bedrock-1.26.70.mcpack
             dist/android/sodium-plus-v1-arm64-v8a.levipack
             dist/android-catalog/sodium-plus-v1-android-arm64.mcmod
             dist/windows/sodium-plus-v1-windows-x64-levilamina.zip
           body: |
             ## Sodium+ v5.0.0 — conservative baseline candidate with Fast Leaves
+
+            **Instant UI resource pack:** the release also includes the Instant UI `.mcpack` for Bedrock 1.26.70. It sets supported screen/container transition and loading-bar animation timings to zero; it does not shorten world loading, networking, server responses, resource downloads or game startup.
 
             **Android ARM64** supports Bedrock 1.26.70 and 1.26.71 on the existing OpenGL ES path. This candidate carries forward the conservative 4.0.2-style EGL/GLES baseline, bounded texture-resource safety fixes, and optional Fast Leaves. It deliberately adds no new renderer hooks because recent experiments did not demonstrate a reliable gameplay FPS gain:
 
