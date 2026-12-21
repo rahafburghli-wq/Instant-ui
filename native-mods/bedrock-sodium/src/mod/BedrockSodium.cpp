@@ -709,12 +709,14 @@ void resetTextureCacheForCurrentContext() {
     if (sameContext && tTextureCache.epoch == epoch) return;
 
     if (sameContext && ((tTextureCache.epoch >> 32) == (epoch >> 32))) {
-        // Deletions can happen on a loader/render worker that shares this EGL
-        // context. Copy the bounded journal while holding the publisher lock,
-        // then replay it after releasing the lock. This keeps cache repair from
-        // holding up worker threads while the render thread scans its bindings.
-        std::array<TextureDeletionEvent, kTextureDeletionHistorySize> replayEvents{};
-        std::size_t replayCount = 0;
+        // Small deletion batches are common while streamed resources churn.
+        // Copy only deleted object names under the publisher lock; the render
+        // thread can then repair its local cache without a large event copy.
+        constexpr std::size_t kMaxDeletedObjects =
+            kTextureDeletionHistorySize * static_cast<std::size_t>(kMaxScannedDeleteBatch);
+        constexpr std::size_t kDirectMatchLimit = 8;
+        std::array<GLuint, kMaxDeletedObjects> deletedObjects;
+        std::size_t deletedCount = 0;
         bool fullInvalidation = false;
         bool replayReady = false;
         {
@@ -732,20 +734,41 @@ void resetTextureCacheForCurrentContext() {
                         fullInvalidation = true;
                         break;
                     }
-                    replayEvents[replayCount++] = event;
+                    for (std::uint8_t i = 0; i < event.count; ++i) {
+                        const GLuint object = event.objects[i];
+                        if (object != 0) deletedObjects[deletedCount++] = object;
+                    }
                 }
                 replayReady = true;
             }
         }
 
         if (replayReady) {
+            // For one or two tiny delete events, direct comparisons avoid
+            // clearing and probing a 512-entry hash table on the render thread.
+            const auto unitCount = static_cast<std::size_t>(std::clamp(
+                tTextureCache.maxUnits, 0, static_cast<GLint>(kTextureUnitCacheSize)));
             if (fullInvalidation) {
                 for (auto &unit : tTextureCache.valid) unit.fill(false);
+            } else if (deletedCount <= kDirectMatchLimit) {
+                for (std::size_t unit = 0; unit < unitCount; ++unit) {
+                    for (std::size_t target = 0; target < kTextureTargetCacheCount; ++target) {
+                        if (!tTextureCache.valid[unit][target]) continue;
+                        const GLuint binding = tTextureCache.bindings[unit][target];
+                        if (binding == 0) continue;
+                        for (std::size_t i = 0; i < deletedCount; ++i) {
+                            if (deletedObjects[i] == binding) {
+                                tTextureCache.valid[unit][target] = false;
+                                break;
+                            }
+                        }
+                    }
+                }
             } else {
                 constexpr std::size_t kDeletedTextureSetCapacity = 512;
                 constexpr std::size_t kDeletedTextureSetMask =
                     kDeletedTextureSetCapacity - 1;
-                std::array<GLuint, kDeletedTextureSetCapacity> deletedTextures{};
+                std::array<GLuint, kDeletedTextureSetCapacity> deletedTextureSet{};
                 const auto hashTexture = [](GLuint object) noexcept {
                     return static_cast<std::size_t>(
                         (static_cast<std::uint64_t>(object) * 11400714819323198485ull) >> 55);
@@ -753,21 +776,20 @@ void resetTextureCacheForCurrentContext() {
                 const auto addDeletedTexture = [&](GLuint object) noexcept {
                     if (object == 0) return;
                     std::size_t slot = hashTexture(object) & kDeletedTextureSetMask;
-                    while (deletedTextures[slot] != 0 && deletedTextures[slot] != object)
+                    while (deletedTextureSet[slot] != 0 &&
+                           deletedTextureSet[slot] != object)
                         slot = (slot + 1) & kDeletedTextureSetMask;
-                    deletedTextures[slot] = object;
+                    deletedTextureSet[slot] = object;
                 };
-                for (std::size_t eventIndex = 0; eventIndex < replayCount; ++eventIndex) {
-                    const auto &event = replayEvents[eventIndex];
-                    for (std::uint8_t i = 0; i < event.count; ++i)
-                        addDeletedTexture(event.objects[i]);
-                }
+                for (std::size_t i = 0; i < deletedCount; ++i)
+                    addDeletedTexture(deletedObjects[i]);
+
                 const auto isDeletedTexture = [&](GLuint object) noexcept {
                     if (object == 0) return false;
                     std::size_t slot = hashTexture(object) & kDeletedTextureSetMask;
                     for (std::size_t probe = 0; probe < kDeletedTextureSetCapacity; ++probe) {
-                        if (deletedTextures[slot] == 0) return false;
-                        if (deletedTextures[slot] == object) return true;
+                        if (deletedTextureSet[slot] == 0) return false;
+                        if (deletedTextureSet[slot] == object) return true;
                         slot = (slot + 1) & kDeletedTextureSetMask;
                     }
                     return false;
@@ -775,8 +797,6 @@ void resetTextureCacheForCurrentContext() {
 
                 // Scan each cached binding once, regardless of how many
                 // deletion events arrived during the resource burst.
-                const auto unitCount = static_cast<std::size_t>(std::clamp(
-                    tTextureCache.maxUnits, 0, static_cast<GLint>(kTextureUnitCacheSize)));
                 for (std::size_t unit = 0; unit < unitCount; ++unit) {
                     for (std::size_t target = 0; target < kTextureTargetCacheCount; ++target) {
                         if (tTextureCache.valid[unit][target] &&
