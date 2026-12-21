@@ -507,6 +507,51 @@ static void BM_TextureSmallBatchChurnPreserveStableBindings(benchmark::State &st
 }
 BENCHMARK(BM_TextureSmallBatchChurnPreserveStableBindings);
 
+
+// Exercises the retained hash-set replay path (more than the eight-object
+// direct-match limit) without invalidating unrelated stable world/UI bindings.
+static void BM_TextureHashBatchChurnPreserveStableBindings(benchmark::State &state) {
+    installFakeDriver(true);
+    constexpr std::array<GLuint, 9> deleted{{920, 921, 922, 923, 924, 925, 926, 927, 928}};
+    constexpr int kStableUnits = 8;
+    constexpr int kTransientStartUnit = kStableUnits;
+
+    for (int unit = 0; unit < kStableUnits; ++unit) {
+        sodium::activeTextureDetour(GL_TEXTURE0 + static_cast<GLenum>(unit));
+        sodium::bindTextureDetour(GL_TEXTURE_2D, static_cast<GLuint>(300 + unit));
+    }
+    for (std::size_t i = 0; i < deleted.size(); ++i) {
+        sodium::activeTextureDetour(
+            GL_TEXTURE0 + static_cast<GLenum>(kTransientStartUnit + i));
+        sodium::bindTextureDetour(GL_TEXTURE_2D, deleted[i]);
+    }
+
+    for (auto _ : state) {
+        const std::uint64_t before = gGl.textureBindCalls;
+        sodium::deleteTexturesDetour(
+            static_cast<GLsizei>(deleted.size()), deleted.data());
+
+        for (int unit = 0; unit < kStableUnits; ++unit) {
+            sodium::activeTextureDetour(GL_TEXTURE0 + static_cast<GLenum>(unit));
+            sodium::bindTextureDetour(GL_TEXTURE_2D, static_cast<GLuint>(300 + unit));
+        }
+        for (std::size_t i = 0; i < deleted.size(); ++i) {
+            sodium::activeTextureDetour(
+                GL_TEXTURE0 + static_cast<GLenum>(kTransientStartUnit + i));
+            sodium::bindTextureDetour(GL_TEXTURE_2D, deleted[i]);
+        }
+
+        const std::uint64_t forwarded = gGl.textureBindCalls - before;
+        if (forwarded != deleted.size()) {
+            state.SkipWithError(
+                "Hash-set texture deletion disturbed stable bindings or retained a deleted binding.");
+            break;
+        }
+        benchmark::DoNotOptimize(&gGl.textureBindCalls);
+    }
+}
+BENCHMARK(BM_TextureHashBatchChurnPreserveStableBindings);
+
 // A resource worker may delete a texture while the render thread retains its
 // own TLS cache for the same EGL context. Verify the render thread replays
 // that deletion and preserves unrelated terrain/lightmap/UI bindings.
