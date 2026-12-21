@@ -563,6 +563,8 @@ static void BM_TextureHashBatchChurnPreserveStableBindings(benchmark::State &sta
     }
 }
 
+BENCHMARK(BM_TextureHashBatchChurnPreserveStableBindings);
+
 // A resource worker may delete a texture while the render thread retains its
 // own TLS cache for the same EGL context. Verify the render thread replays
 // that deletion and preserves unrelated terrain/lightmap/UI bindings.
