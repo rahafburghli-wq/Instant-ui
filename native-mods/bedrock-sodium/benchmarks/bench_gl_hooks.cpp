@@ -9,7 +9,6 @@
 
 #include <benchmark/benchmark.h>
 
-#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <vector>
@@ -40,7 +39,6 @@ struct FakeGlState {
     GLuint vertexArray{};
     GLuint drawFramebuffer{};
     GLuint readFramebuffer{};
-    GLuint renderbufferBinding{};
     std::uint64_t driverCalls{};
     std::uint64_t textureBindCalls{};
     std::uint64_t stateQueries{};
@@ -92,17 +90,6 @@ void fakeBindFramebuffer(GLenum target, GLuint framebuffer) {
     if (target != GL_READ_FRAMEBUFFER) gGl.drawFramebuffer = framebuffer;
     if (target != GL_DRAW_FRAMEBUFFER) gGl.readFramebuffer = framebuffer;
 }
-void fakeBindRenderbuffer(GLenum, GLuint renderbuffer) {
-    ++gGl.driverCalls;
-    gGl.renderbufferBinding = renderbuffer;
-}
-void fakeDeleteRenderbuffers(GLsizei count, const GLuint *renderbuffers) {
-    ++gGl.driverCalls;
-    if (count > 0 && renderbuffers != nullptr &&
-        std::find(renderbuffers, renderbuffers + count, gGl.renderbufferBinding) != renderbuffers + count) {
-        gGl.renderbufferBinding = 0;
-    }
-}
 void fakeDeleteObjects(GLsizei, const GLuint *) { ++gGl.driverCalls; }
 void fakeEnable(GLenum) { ++gGl.driverCalls; }
 void fakeDisable(GLenum) { ++gGl.driverCalls; }
@@ -120,7 +107,6 @@ extern "C" void glGetIntegerv(GLenum pname, GLint *data) {
         case GL_VERTEX_ARRAY_BINDING: *data = static_cast<GLint>(gGl.vertexArray); break;
         case GL_DRAW_FRAMEBUFFER_BINDING: *data = static_cast<GLint>(gGl.drawFramebuffer); break;
         case GL_READ_FRAMEBUFFER_BINDING: *data = static_cast<GLint>(gGl.readFramebuffer); break;
-        case GL_RENDERBUFFER_BINDING: *data = static_cast<GLint>(gGl.renderbufferBinding); break;
         default: *data = 0; break;
     }
 }
@@ -150,20 +136,18 @@ static void installFakeDriver(bool cachesEnabled) {
     sodium::gOriginalDeleteVertexArrays = asVoid(&fakeDeleteObjects);
     sodium::gOriginalBindFramebuffer = asVoid(&fakeBindFramebuffer);
     sodium::gOriginalDeleteFramebuffers = asVoid(&fakeDeleteObjects);
-    sodium::gOriginalBindRenderbuffer = asVoid(&fakeBindRenderbuffer);
-    sodium::gOriginalDeleteRenderbuffers = asVoid(&fakeDeleteRenderbuffers);
     sodium::gOriginalEnable = asVoid(&fakeEnable);
     sodium::gOriginalDisable = asVoid(&fakeDisable);
 
     for (auto *ready : {&sodium::gProgramBindCacheReady, &sodium::gTextureBindCacheReady,
                         &sodium::gBufferBindCacheReady, &sodium::gVertexArrayBindCacheReady,
-                        &sodium::gFramebufferBindCacheReady, &sodium::gRenderbufferBindCacheReady,
+                        &sodium::gFramebufferBindCacheReady,
                         &sodium::gPipelineStateCacheReady}) {
         ready->store(true, std::memory_order_release);
     }
     for (auto *enabled : {&sodium::gProgramBindCache, &sodium::gTextureBindCache,
                           &sodium::gBufferBindCache, &sodium::gVertexArrayBindCache,
-                          &sodium::gFramebufferBindCache, &sodium::gRenderbufferBindCache,
+                          &sodium::gFramebufferBindCache,
                           &sodium::gPipelineStateCache}) {
         enabled->store(cachesEnabled, std::memory_order_relaxed);
     }
@@ -189,7 +173,6 @@ enum class Op : std::uint8_t {
     BindElementBuffer,
     BindVertexArray,
     BindFramebuffer,
-    BindRenderbuffer,
 };
 
 struct Command {
@@ -226,7 +209,6 @@ static std::vector<Command> buildFrameTrace() {
     GLuint vertexArray = 100;
     for (const Pass &pass : passes) {
         GLuint program = pass.firstProgram;
-        trace.push_back({Op::BindRenderbuffer, pass.framebuffer == 0 ? 0u : 1u});
         for (int draw = 0; draw < pass.draws; ++draw) {
             if (draw % pass.drawsPerProgram == 0) program = pass.firstProgram + next(6);
             const GLuint atlas = next(16) == 0 ? 3 + next(4) : 2;
@@ -259,9 +241,6 @@ static void replay(const std::vector<Command> &trace) {
             case Op::BindVertexArray: sodium::bindVertexArrayDetour(command.value); break;
             case Op::BindFramebuffer:
                 sodium::bindFramebufferDetour(GL_FRAMEBUFFER, command.value);
-                break;
-            case Op::BindRenderbuffer:
-                sodium::bindRenderbufferDetour(GL_RENDERBUFFER, command.value);
                 break;
         }
     }
@@ -370,30 +349,6 @@ static void BM_BindFramebuffer(benchmark::State &state, Pattern pattern) {
 BENCHMARK_CAPTURE(BM_BindFramebuffer, redundant, Pattern::Redundant);
 BENCHMARK_CAPTURE(BM_BindFramebuffer, changing, Pattern::Changing);
 
-static void BM_BindRenderbuffer(benchmark::State &state, Pattern pattern) {
-    installFakeDriver(true);
-    for (auto _ : state) {
-        for (int i = 0; i < kCallsPerIteration; ++i) {
-            sodium::bindRenderbufferDetour(GL_RENDERBUFFER, valueFor(pattern, i));
-        }
-        benchmark::DoNotOptimize(gGl.renderbufferBinding);
-    }
-}
-BENCHMARK_CAPTURE(BM_BindRenderbuffer, redundant, Pattern::Redundant);
-BENCHMARK_CAPTURE(BM_BindRenderbuffer, changing, Pattern::Changing);
-
-static void BM_DeleteRenderbuffersRebind(benchmark::State &state) {
-    installFakeDriver(true);
-    constexpr GLuint deleted = 9;
-    sodium::bindRenderbufferDetour(GL_RENDERBUFFER, deleted);
-    for (auto _ : state) {
-        sodium::deleteRenderbuffersDetour(1, &deleted);
-        sodium::bindRenderbufferDetour(GL_RENDERBUFFER, deleted);
-        benchmark::DoNotOptimize(gGl.renderbufferBinding);
-    }
-}
-BENCHMARK(BM_DeleteRenderbuffersRebind);
-
 static void BM_EnableDisable(benchmark::State &state, Pattern pattern) {
     installFakeDriver(true);
     for (auto _ : state) {
@@ -443,7 +398,6 @@ static void BM_ContextSwitchRebind(benchmark::State &state) {
             sodium::bindVertexArrayDetour(100);
             sodium::bindBufferDetour(GL_ARRAY_BUFFER, 1100);
             sodium::bindFramebufferDetour(GL_FRAMEBUFFER, 1);
-            sodium::bindRenderbufferDetour(GL_RENDERBUFFER, 1);
         }
         benchmark::DoNotOptimize(gGl.stateQueries);
     }
