@@ -42,7 +42,7 @@ This reduces avoidable GL rebinding after small resource-retirement bursts. It d
 - **Fast Leaves** is enabled by default in this Android build. It writes Bedrock's `gfx_transparentleaves:0` option so leaf blocks use the opaque / fast-leaf appearance without changing the rest of the graphics preset.
 - Turn it OFF in Sodium+ settings to write `gfx_transparentleaves:1` and restore transparent leaves.
 - The native mod is enabled by LeviLauncher before Bedrock initializes. It applies the selected value to the active profile's existing `options.txt` at startup. Changing the toggle while Minecraft is running saves the choice for the next full restart; it does not edit the live options file.
-- The helper reads the LeviLauncher profile metadata to distinguish version-isolated from shared storage, checks only the corresponding profile/shared options paths, and updates only the `gfx_transparentleaves` line using a temporary file and atomic replacement. If no matching options file is found or an update fails, the status is shown in Sodium+ settings and no unrelated file is created.
+- The helper reads LeviLauncher's profile metadata to distinguish version-isolated from shared storage. It checks only that profile's matching paths and, if both internal and external `options.txt` copies exist, chooses the most recently modified copy as the best available last-used-storage signal. It updates only the `gfx_transparentleaves` line using a temporary file and atomic replacement. If no matching options file is found or an update fails, the status is shown in Sodium+ settings and no unrelated file is created.
 - This setting is Android-only. Windows LeviLamina rendering is unchanged.
 
 ## Coexisting Android performance mods
