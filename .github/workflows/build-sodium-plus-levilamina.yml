@@ -98,7 +98,7 @@ jobs:
               manifest = json.loads(archive.read("bedrock_sodium/manifest.json"))
               assert manifest["type"] == "preload-native"
               assert manifest["name"] == "Sodium+"
-              assert manifest["version"] == "1.0.7", manifest["version"]
+              assert manifest["version"] == "1.0.8", manifest["version"]
               assert manifest["minecraft_versions"] == ["1.26.7*"]
               prefix = manifest["minecraft_versions"][0][:-1]
               assert "1.26.70".startswith(prefix)
@@ -148,7 +148,7 @@ jobs:
               assert packaged["name"] == "bedrock_sodium"
               assert packaged["display_name"] == "Sodium+"
               assert packaged["icon"] == "icon.png"
-              assert packaged["version"] == "1.0.7"
+              assert packaged["version"] == "1.0.8"
               assert archive.read("icon.png") == Path("native-mods/bedrock-sodium/icon.png").read_bytes()
           PY
 
@@ -272,7 +272,7 @@ jobs:
 
   publish:
     if: github.event_name == 'push'
-    name: Publish combined Sodium+ v4.5.0 release
+    name: Publish combined Sodium+ v4.6.0 release
     needs: [build-android, build-windows]
     runs-on: ubuntu-latest
     permissions:
@@ -310,9 +310,9 @@ jobs:
       - name: Publish combined release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v4.5.0
+          tag_name: v4.6.0
           target_commitish: ${{ github.sha }}
-          name: Sodium+ v4.5.0 — 4.0.2-style OpenGL performance baseline
+          name: Sodium+ v4.6.0 — 4.0.2-style OpenGL performance baseline
           make_latest: true
           draft: false
           prerelease: false
@@ -323,10 +323,11 @@ jobs:
             dist/android-catalog/sodium-plus-v1-android-arm64.mcmod
             dist/windows/sodium-plus-v1-windows-x64-levilamina.zip
           body: |
-            ## Sodium+ v4.5.0 — Android + Windows performance-baseline build
+            ## Sodium+ v4.6.0 — Fast Leaves for Android + Windows package refresh
 
-            **Android ARM64** supports Bedrock 1.26.70 and 1.26.71 on the existing OpenGL ES path. This update returns to the lean 4.0.2-style EGL/GLES hook set while retaining later texture-resource safety fixes:
+            **Android ARM64** supports Bedrock 1.26.70 and 1.26.71 on the existing OpenGL ES path. This update adds an optional Fast Leaves setting while retaining the tested 4.0.2-style EGL/GLES performance baseline and later texture-resource safety fixes:
 
+            - **Fast Leaves:** optional Android setting that writes Bedrock's `gfx_transparentleaves` option for the active LeviLauncher profile before Bedrock starts. ON selects opaque leaves; OFF restores transparent leaves. Changes take effect after the next Minecraft restart and do not change the rest of the graphics preset.
             - **Texture resource replay:** retains bounded cross-thread texture-deletion journaling, short lock-held copies, deduplication, and targeted cache invalidation from later gameplay-stability builds.
             - **Catalyst coexistence:** detects Catalyst and yields EGL VSync/FPS-unlock control so Sodium+ does not compete with Catalyst's presentation settings.
             - **Ampere Lite coexistence:** detects Ampere Lite and reports it in settings while leaving its undocumented controls untouched.
@@ -337,4 +338,4 @@ jobs:
 
             **Windows x64 LeviLamina** remains on its existing LeviLamina 26.60.x / Bedrock 1.26.60.5 target; its renderer behavior is unchanged.
 
-            CI builds Android and Windows packages and runs host-side GL-hook regression benchmarks. Those benchmarks check Sodium+'s CPU-side hook behavior, not real-device FPS. This is an A/B baseline build; standing, sky, running, camera-turning and item-switching results must be measured on-device.
+            CI builds Android and Windows packages and runs host-side GL-hook regression benchmarks. Fast Leaves is Android-only; the Windows renderer is unchanged. Host benchmarks check Sodium+'s CPU-side hook behavior, not real-device FPS. Fast Leaves must be verified on-device and a missing options.txt is reported without creating or overwriting an unrelated file.
