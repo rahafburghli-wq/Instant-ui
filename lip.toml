@@ -1,12 +1,12 @@
 format = 4
 id = "github.com/rahafburghli-wq/Instant-ui"
-version = "4.5.0"
+version = "4.6.0"
 
 [info]
 name = "Sodium+"
-description = "Sodium+ v4.5.0: 4.0.2-style OpenGL baseline with cross-thread texture-cache fixes, and Windows x64 LeviLamina package."
+description = "Sodium+ v4.6.0: Android Fast Leaves option, 4.0.2-style OpenGL baseline and cross-thread texture-cache fixes, plus Windows x64 LeviLamina package."
 tags = ["optimization", "utility"]
-logo = "https://raw.githubusercontent.com/rahafburghli-wq/Instant-ui/v4.5.0/native-mods/bedrock-sodium/icon.png"
+logo = "https://raw.githubusercontent.com/rahafburghli-wq/Instant-ui/v4.6.0/native-mods/bedrock-sodium/icon.png"
 
 # Android ARM64 — keep the published LeviLauncher Preloader package unchanged.
 [[variants.""]]
@@ -15,7 +15,7 @@ platform = "android-arm64"
 
 [[variants."".assets]]
 type = "mcmod"
-urls = ["https://github.com/rahafburghli-wq/Instant-ui/releases/download/v4.5.0/sodium-plus-v1-android-arm64.mcmod"]
+urls = ["https://github.com/rahafburghli-wq/Instant-ui/releases/download/v4.6.0/sodium-plus-v1-android-arm64.mcmod"]
 
 # Windows x64 — real LeviLamina client mod (not the LeviLauncher preloader DLL).
 [[variants.""]]
@@ -27,5 +27,5 @@ platform = "win-x64"
 
 [[variants."".assets]]
 type = "zip"
-urls = ["https://github.com/rahafburghli-wq/Instant-ui/releases/download/v4.5.0/sodium-plus-v1-windows-x64-levilamina.zip"]
+urls = ["https://github.com/rahafburghli-wq/Instant-ui/releases/download/v4.6.0/sodium-plus-v1-windows-x64-levilamina.zip"]
 place = [{ src = "sodium-plus/", dest = "mods/sodium-plus/" }]
