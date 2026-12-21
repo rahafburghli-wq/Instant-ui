@@ -8,9 +8,9 @@ This is inspired by the goals of Java Edition Sodium, not a byte-for-byte Java r
 
 Sodium+ scans Android manufacturer/model, SoC/board, total RAM and online CPU cores.
 
-- Every tier requests all six implemented GL skip caches ON. A cache actually executes only when its complete hook set is installed and Arke is not detected.
+- Every tier requests all five implemented GL skip caches ON. A cache actually executes only when its complete hook set is installed and Arke is not detected.
 - Maximum FPS tier: at least 5 GiB reported RAM and 8 online cores. This tier also requests uncapped presentation (VSync off) to preserve peak FPS.
-- Balanced and Conservative tiers preserve normal VSync pacing. You can manually enable or disable VSync, but the six GL skip preferences stay locked ON.
+- Balanced and Conservative tiers preserve normal VSync pacing. You can manually enable or disable VSync, but the five GL skip preferences stay locked ON.
 
 Device tier now controls VSync behaviour only; it does not turn supported GL skip preferences off. Monitor temperature and frame-time stability when testing demanding worlds or background apps.
 
@@ -21,10 +21,9 @@ Device tier now controls VSync behaviour only; it does not turn supported GL ski
 - Redundant glBindBuffer calls are cached only for GL_ARRAY_BUFFER; all other buffer targets always pass through unchanged.
 - Redundant glBindVertexArray calls can be skipped with context and deletion invalidation.
 - Redundant glBindFramebuffer calls can be skipped while read and draw framebuffer bindings are tracked independently.
-- Redundant glBindRenderbuffer calls can be skipped when the current EGL context is tracked; renderbuffer deletion advances a shared epoch so other threads re-query the real binding before skipping.
 - Android deliberately does not hook glEnable/glDisable: menus issue many capability toggles, and the added detour cost can outweigh the savings from skipping repeats. Capability-state caching is therefore disabled on Android.
 - All state caches are invalidated on context changes and the relevant object deletions. Each cache stays off if its complete hook set does not install.
-- All six skip preferences are locked ON. If a visual issue appears, disable Sodium+ as a whole while troubleshooting; Arke automatically pauses the GLES caches.
+- All five skip preferences are locked ON. If a visual issue appears, disable Sodium+ as a whole while troubleshooting; Arke automatically pauses the GLES caches.
 
 These caches are experimental optimizations of redundant state-setting calls, not a replacement for Bedrock's renderer. A GL call being skipped does not guarantee an FPS gain on every world or driver.
 
@@ -64,10 +63,9 @@ The mod detector reads each installed mod folder name and at most 32 KiB from it
 - Disable VSync.
 - Skip redundant GL program binds.
 - Skip redundant GL texture binds.
-- Skip redundant GL array-buffer, vertex-array, framebuffer and renderbuffer binds.
 - Automatic optimization and a reset button to clear manual overrides.
 
-The six implemented GL skip preferences are always ON and are requested on every Android device tier. The caches apply globally to the renderer, so they may reduce redundant state changes in HUD/menu passes, but they are not selective HUD optimization or entity/widget culling. Runtime activation still requires the complete hook set for each cache. When Arke is detected, Sodium+ keeps the OpenGL ES caches inactive for shader compatibility; the preferences remain ON but do not execute. Vulkan uses a different graphics API, so these OpenGL ES skips do not optimize Arke's Vulkan rendering path.
+The five implemented GL skip preferences are always ON and are requested on every Android device tier. The caches apply globally to the renderer, so they may reduce redundant state changes in HUD/menu passes, but they are not selective HUD optimization or entity/widget culling. Runtime activation still requires the complete hook set for each cache. When Arke is detected, Sodium+ keeps the OpenGL ES caches inactive for shader compatibility; the preferences remain ON but do not execute. Vulkan uses a different graphics API, so these OpenGL ES skips do not optimize Arke's Vulkan rendering path.
 
 Only VSync has a manual override. The supported GL skip preferences remain locked ON after device scans and restarts.
 
@@ -107,10 +105,9 @@ Real-device behavior still needs to be tested on your phone.
 - The Sodium+ FPS/frame-time overlay is off by default. Enable it in the HUD / UI optimizations category only when needed; this overlay is not the game's HUD.
 - The HUD refresh interval can be adjusted from 250 to 2000 ms. Higher values reduce overlay refresh work.
 - GL skip counters are optional and off by default.
-- All six supported GL state caches are requested ON for HUD/menu and world rendering: duplicate GL program, texture, array-buffer, vertex-array, framebuffer and renderbuffer binds are skipped only when their complete hook sets are available and Arke is absent. This does not reduce vanilla HUD widget draw count or redraw frequency and is not entity culling.
 - Entity and block-entity visibility culling is not enabled: this build has no verified safe visibility-list hook.
 - Bedrock-native chunk, beacon and terrain-atlas hooks are intentionally excluded from this performance-baseline build.
-- The six skip preferences remain ON. If an `mods/arke` directory is present, Sodium+ pauses the OpenGL ES state-cache hooks to avoid shader-renderer conflicts. On Arke's Vulkan path the GLES caches would not optimize Vulkan calls; a dedicated Vulkan implementation would be needed.
+- The five skip preferences remain ON. If an `mods/arke` directory is present, Sodium+ pauses the OpenGL ES state-cache hooks to avoid shader-renderer conflicts. On Arke's Vulkan path the GLES caches would not optimize Vulkan calls; a dedicated Vulkan implementation would be needed.
 
 The Android artifact uses EGL/OpenGL ES and the Android preloader. The separate Windows x64 LeviLamina client package targets LeviLamina 26.60.x / Minecraft 1.26.60.5 and uses Direct3D 12 state caching.
 
