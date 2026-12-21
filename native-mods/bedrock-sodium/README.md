@@ -1,4 +1,4 @@
-# Sodium+ v1 (ARM64 LeviPack)
+# Sodium+ v5.0.0 candidate (Android ARM64 LeviPack)
 
 Native Bedrock/LeviLauncher performance mod with always-on supported GL skips and device-aware VSync control.
 
@@ -37,6 +37,14 @@ The steady-state bind path remains one atomic epoch check with no journal lock o
 
 This reduces avoidable GL rebinding after small resource-retirement bursts. It does not make chunk generation, entity updates or GPU rendering free, and it cannot guarantee that moving gameplay will hold the same peak FPS as standing still.
 
+## Fast Leaves
+
+- **Fast Leaves** is enabled by default in this Android build. It writes Bedrock's `gfx_transparentleaves:0` option so leaf blocks use the opaque / fast-leaf appearance without changing the rest of the graphics preset.
+- Turn it OFF in Sodium+ settings to write `gfx_transparentleaves:1` and restore transparent leaves.
+- The native mod is enabled by LeviLauncher before Bedrock initializes. It applies the selected value to the active profile's existing `options.txt` at startup. Changing the toggle while Minecraft is running saves the choice for the next full restart; it does not edit the live options file.
+- The helper reads LeviLauncher's profile metadata to distinguish version-isolated from shared storage. It checks only that profile's matching paths and, if both internal and external `options.txt` copies exist, chooses the most recently modified copy as the best available last-used-storage signal. It updates only the `gfx_transparentleaves` line using a temporary file and atomic replacement. If no matching options file is found or an update fails, the status is shown in Sodium+ settings and no unrelated file is created.
+- This setting is Android-only. Windows LeviLamina rendering is unchanged.
+
 ## Coexisting Android performance mods
 
 Sodium+ checks the active LeviLauncher mods directory for Catalyst and Ampere Lite by folder name and the package `manifest.json` identity.
@@ -55,10 +63,9 @@ The mod detector reads each installed mod folder name and at most 32 KiB from it
 - Disable VSync.
 - Skip redundant GL program binds.
 - Skip redundant GL texture binds.
-- Skip redundant GL array-buffer, vertex-array and framebuffer binds.
 - Automatic optimization and a reset button to clear manual overrides.
 
-The five implemented GL skip preferences are always ON and are requested on every Android device tier. The cache applies globally to the renderer, so it may reduce redundant state changes in HUD/menu passes, but it is not selective HUD optimization or entity/widget culling. Runtime activation still requires the complete hook set for each cache. When Arke is detected, Sodium+ keeps the OpenGL ES caches inactive for shader compatibility; the preferences remain ON but do not execute. Vulkan uses a different graphics API, so these OpenGL ES skips do not optimize Arke's Vulkan rendering path.
+The five implemented GL skip preferences are always ON and are requested on every Android device tier. The caches apply globally to the renderer, so they may reduce redundant state changes in HUD/menu passes, but they are not selective HUD optimization or entity/widget culling. Runtime activation still requires the complete hook set for each cache. When Arke is detected, Sodium+ keeps the OpenGL ES caches inactive for shader compatibility; the preferences remain ON but do not execute. Vulkan uses a different graphics API, so these OpenGL ES skips do not optimize Arke's Vulkan rendering path.
 
 Only VSync has a manual override. The supported GL skip preferences remain locked ON after device scans and restarts.
 
@@ -98,7 +105,6 @@ Real-device behavior still needs to be tested on your phone.
 - The Sodium+ FPS/frame-time overlay is off by default. Enable it in the HUD / UI optimizations category only when needed; this overlay is not the game's HUD.
 - The HUD refresh interval can be adjusted from 250 to 2000 ms. Higher values reduce overlay refresh work.
 - GL skip counters are optional and off by default.
-- All five supported GL state caches are requested ON for HUD/menu and world rendering: duplicate GL program, texture, array-buffer, vertex-array and framebuffer binds are skipped only when their complete hook sets are available and Arke is absent. This does not reduce vanilla HUD widget draw count or redraw frequency and is not entity culling.
 - Entity and block-entity visibility culling is not enabled: this build has no verified safe visibility-list hook.
 - Bedrock-native chunk, beacon and terrain-atlas hooks are intentionally excluded from this performance-baseline build.
 - The five skip preferences remain ON. If an `mods/arke` directory is present, Sodium+ pauses the OpenGL ES state-cache hooks to avoid shader-renderer conflicts. On Arke's Vulkan path the GLES caches would not optimize Vulkan calls; a dedicated Vulkan implementation would be needed.
@@ -145,7 +151,7 @@ The fake driver costs almost nothing, so these numbers are Sodium+'s own overhea
 
 ## Scoped resource-deletion invalidation (v1)
 
-Deleting a texture, buffer, vertex array, or framebuffer no longer flushes every GL state cache. Sodium+ maintains a separate object epoch for each cache category so other caches remain hot. For buffer, VAO and framebuffer deletion, membership checks are capped at four names. Larger batches invalidate only the matching cache in constant time rather than linearly scanning a potentially huge world/chunk resource-retirement list; tiny batches preserve unaffected cached bindings. Texture deletion advances its shared object epoch and clears the fixed 64-unit validity table once for the current thread. Other shared-context threads invalidate their own table once when they next observe the new epoch. This keeps the high-frequency bind path free of a per-unit epoch read and branch. The active texture unit and device unit limit are preserved. Epoch changes still invalidate the resource category across threads that share EGL contexts, so deleted names cannot be reused from stale cache state. Program link/delete invalidation is isolated to the program cache. Context changes and settings transitions still invalidate all applicable caches.
+Deleting a texture, buffer, vertex array, or framebuffer no longer flushes every GL state cache. Sodium+ maintains a separate object epoch for each cache category so other caches remain hot. For buffer, VAO and framebuffer deletion, membership checks are capped at four names. Larger batches invalidate only the matching cache in constant time rather than linearly scanning a potentially huge world/chunk resource-retirement list; tiny batches preserve unaffected cached bindings. Texture deletion advances its shared object epoch and records up to four deleted names per event in a bounded 64-event journal. Other shared-context threads replay those events when they next touch the texture cache. For up to eight accumulated deleted names, the render thread uses direct comparisons instead of building a hash table; larger bursts use a bounded hash set. If journal history is missing, overwritten or exceeds capacity, Sodium+ safely invalidates the full texture-binding table. This keeps the common one-to-four-texture churn path light without retaining stale bindings. The active texture unit and device unit limit are preserved. Program link/delete invalidation is isolated to the program cache. Context changes and settings transitions still invalidate all applicable caches.
 
 Android v1 skips the optional FPS overlay callback when that overlay is disabled. The v1.0.1 Android hot-path fix also removes the per-texture-bind epoch check and performs fixed-size invalidation only when texture deletion actually occurs. These changes reduce avoidable CPU work in Sodium+'s hooks; real-device FPS and frame-time changes still require testing.
 

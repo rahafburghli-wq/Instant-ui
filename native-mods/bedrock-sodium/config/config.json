@@ -16,5 +16,6 @@
   "manual_vertex_array_cache_override": false,
   "vertex_array_bind_cache": true,
   "manual_framebuffer_cache_override": false,
-  "framebuffer_bind_cache": true
+  "framebuffer_bind_cache": true,
+  "fast_leaves": true
 }

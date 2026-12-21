@@ -11,6 +11,10 @@ on:
       - ".github/workflows/release.yml"
       - ".github/workflows/release-sodium-only.yml"
       - "lip.toml"
+      - "manifest.json"
+      - "ui/**"
+      - "tests/**"
+      - "tools/**"
   pull_request:
     branches: [main]
     paths:
@@ -19,6 +23,10 @@ on:
       - ".github/workflows/build-sodium-plus-levilamina.yml"
       - ".github/workflows/build-bedrock-sodium.yml"
       - "lip.toml"
+      - "manifest.json"
+      - "ui/**"
+      - "tests/**"
+      - "tools/**"
   workflow_dispatch:
 
 permissions:
@@ -30,6 +38,32 @@ env:
   PRELOADER_COMMIT: cc08b40a31471d3e2dedb267f5f17b28da2b0604
 
 jobs:
+  build-instant-ui:
+    name: Build Instant UI resource pack (Bedrock 1.26.70)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Validate source and tests
+        run: python -m unittest discover -s tests -v
+
+      - name: Build and validate Instant UI mcpack
+        run: python tools/build_pack.py
+
+      - name: Upload Instant UI resource pack
+        uses: actions/upload-artifact@v4
+        with:
+          name: sodium-plus-instant-ui-mcpack
+          path: dist/InstantUI-Bedrock-1.26.70.mcpack
+          if-no-files-found: error
+          retention-days: 7
+
   build-android:
     name: Build Android ARM64 LeviPack (Bedrock 1.26.70 + 1.26.71)
     runs-on: ubuntu-latest
@@ -98,7 +132,7 @@ jobs:
               manifest = json.loads(archive.read("bedrock_sodium/manifest.json"))
               assert manifest["type"] == "preload-native"
               assert manifest["name"] == "Sodium+"
-              assert manifest["version"] == "1.0.7", manifest["version"]
+              assert manifest["version"] == "1.0.9", manifest["version"]
               assert manifest["minecraft_versions"] == ["1.26.7*"]
               prefix = manifest["minecraft_versions"][0][:-1]
               assert "1.26.70".startswith(prefix)
@@ -106,6 +140,22 @@ jobs:
               assert "1.26.71".startswith(prefix)
               assert "1.26.71.0".startswith(prefix)
               assert not "1.26.66".startswith(prefix)
+          PY
+
+      - name: Validate Fast Leaves config in Android LeviPack
+        shell: bash
+        run: |
+          set -euo pipefail
+          python - <<'PY'
+          import json, zipfile
+          pack = "build/bedrock-sodium-arm64/sodium-plus-v1-arm64-v8a.levipack"
+          with zipfile.ZipFile(pack) as archive:
+              config = json.loads(archive.read("bedrock_sodium/config/config.json"))
+              schema = json.loads(archive.read("bedrock_sodium/config/config.schema.json"))
+          fast_leaves = schema["properties"]["fast_leaves"]
+          assert config.get("fast_leaves") is True
+          assert fast_leaves["type"] == "boolean"
+          assert fast_leaves["default"] is True
           PY
 
       - name: Upload Android LeviPack
@@ -144,11 +194,17 @@ jobs:
           with zipfile.ZipFile(output) as archive:
               names = set(archive.namelist())
               assert {"manifest.json", "libbedrock_sodium.so", "icon.png"} <= names, sorted(names)
+              config = json.loads(archive.read("config/config.json"))
+              schema = json.loads(archive.read("config/config.schema.json"))
+              fast_leaves = schema["properties"]["fast_leaves"]
+              assert config.get("fast_leaves") is True
+              assert fast_leaves["type"] == "boolean"
+              assert fast_leaves["default"] is True
               packaged = json.loads(archive.read("manifest.json"))
               assert packaged["name"] == "bedrock_sodium"
               assert packaged["display_name"] == "Sodium+"
               assert packaged["icon"] == "icon.png"
-              assert packaged["version"] == "1.0.7"
+              assert packaged["version"] == "1.0.9"
               assert archive.read("icon.png") == Path("native-mods/bedrock-sodium/icon.png").read_bytes()
           PY
 
@@ -213,7 +269,7 @@ jobs:
 
           $manifest = Get-Content $manifestPath -Raw | ConvertFrom-Json
           if ($manifest.type -ne "native") { throw "Expected LeviLamina native manifest." }
-          if ($manifest.version -ne "1.0.3") { throw "Expected Sodium+ 1.0.3 manifest version; got $($manifest.version)." }
+          if ($manifest.version -ne "1.0.4") { throw "Expected Sodium+ 1.0.4 manifest version; got $($manifest.version)." }
           if (!$manifest.entry) { throw "Manifest has no native entry." }
           $entryPath = Join-Path $packageDir $manifest.entry
           if (!(Test-Path $entryPath)) { throw "Native entry DLL missing: $entryPath" }
@@ -272,12 +328,18 @@ jobs:
 
   publish:
     if: github.event_name == 'push'
-    name: Publish combined Sodium+ v4.5.0 release
-    needs: [build-android, build-windows]
+    name: Publish combined Sodium+ v5.0.0 release
+    needs: [build-instant-ui, build-android, build-windows]
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
+      - name: Download Instant UI resource pack
+        uses: actions/download-artifact@v4
+        with:
+          name: sodium-plus-instant-ui-mcpack
+          path: dist/instant-ui
+
       - name: Download Android LeviPack
         uses: actions/download-artifact@v4
         with:
@@ -300,9 +362,11 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          test -s dist/instant-ui/InstantUI-Bedrock-1.26.70.mcpack
           test -s dist/android/sodium-plus-v1-arm64-v8a.levipack
           test -s dist/android-catalog/sodium-plus-v1-android-arm64.mcmod
           test -s dist/windows/sodium-plus-v1-windows-x64-levilamina.zip
+          unzip -t dist/instant-ui/InstantUI-Bedrock-1.26.70.mcpack
           unzip -t dist/android/sodium-plus-v1-arm64-v8a.levipack
           unzip -t dist/android-catalog/sodium-plus-v1-android-arm64.mcmod
           unzip -t dist/windows/sodium-plus-v1-windows-x64-levilamina.zip
@@ -310,23 +374,27 @@ jobs:
       - name: Publish combined release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v4.5.0
+          tag_name: v5.0.0
           target_commitish: ${{ github.sha }}
-          name: Sodium+ v4.5.0 — 4.0.2-style OpenGL performance baseline
+          name: Sodium+ v5.0.0 — conservative performance baseline and Fast Leaves
           make_latest: true
           draft: false
           prerelease: false
           overwrite_files: true
           fail_on_unmatched_files: true
           files: |
+            dist/instant-ui/InstantUI-Bedrock-1.26.70.mcpack
             dist/android/sodium-plus-v1-arm64-v8a.levipack
             dist/android-catalog/sodium-plus-v1-android-arm64.mcmod
             dist/windows/sodium-plus-v1-windows-x64-levilamina.zip
           body: |
-            ## Sodium+ v4.5.0 — Android + Windows performance-baseline build
+            ## Sodium+ v5.0.0 — conservative baseline candidate with Fast Leaves
 
-            **Android ARM64** supports Bedrock 1.26.70 and 1.26.71 on the existing OpenGL ES path. This update returns to the lean 4.0.2-style EGL/GLES hook set while retaining later texture-resource safety fixes:
+            **Instant UI resource pack:** the release also includes the Instant UI `.mcpack` for Bedrock 1.26.70. It sets supported screen/container transition and loading-bar animation timings to zero; it does not shorten world loading, networking, server responses, resource downloads or game startup.
 
+            **Android ARM64** supports Bedrock 1.26.70 and 1.26.71 on the existing OpenGL ES path. This candidate carries forward the conservative 4.0.2-style EGL/GLES baseline, bounded texture-resource safety fixes, and optional Fast Leaves. It deliberately adds no new renderer hooks because recent experiments did not demonstrate a reliable gameplay FPS gain:
+
+            - **Fast Leaves:** optional Android setting that writes Bedrock's `gfx_transparentleaves` option for the active LeviLauncher profile before Bedrock starts. ON selects opaque leaves; OFF restores transparent leaves. Changes take effect after the next Minecraft restart and do not change the rest of the graphics preset.
             - **Texture resource replay:** retains bounded cross-thread texture-deletion journaling, short lock-held copies, deduplication, and targeted cache invalidation from later gameplay-stability builds.
             - **Catalyst coexistence:** detects Catalyst and yields EGL VSync/FPS-unlock control so Sodium+ does not compete with Catalyst's presentation settings.
             - **Ampere Lite coexistence:** detects Ampere Lite and reports it in settings while leaving its undocumented controls untouched.
@@ -337,4 +405,4 @@ jobs:
 
             **Windows x64 LeviLamina** remains on its existing LeviLamina 26.60.x / Bedrock 1.26.60.5 target; its renderer behavior is unchanged.
 
-            CI builds Android and Windows packages and runs host-side GL-hook regression benchmarks. Those benchmarks check Sodium+'s CPU-side hook behavior, not real-device FPS. This is an A/B baseline build; standing, sky, running, camera-turning and item-switching results must be measured on-device.
+            CI builds Android and Windows packages and runs host-side GL-hook regression benchmarks. Fast Leaves is Android-only; the Windows renderer is unchanged. Host benchmarks check Sodium+'s CPU-side hook behavior, not real-device FPS. This release candidate is not approved as a performance improvement until real-device A/B testing is completed. CI verifies compilation and package integrity only; it does not measure gameplay FPS. Fast Leaves must be verified on-device. A missing options.txt is reported without creating or overwriting an unrelated file.
