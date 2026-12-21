@@ -6,7 +6,7 @@ version = "5.0.0"
 name = "Sodium+"
 description = "Sodium+ v5.0.0: Android Fast Leaves option, 4.0.2-style OpenGL baseline and cross-thread texture-cache fixes, plus Windows x64 LeviLamina package."
 tags = ["optimization", "utility"]
-logo = "https://raw.githubusercontent.com/rahafburghli-wq/Instant-ui/v4.6.0/native-mods/bedrock-sodium/icon.png"
+logo = "https://raw.githubusercontent.com/rahafburghli-wq/Instant-ui/v5.0.0/native-mods/bedrock-sodium/icon.png"
 
 # Android ARM64 — keep the published LeviLauncher Preloader package unchanged.
 [[variants.""]]
