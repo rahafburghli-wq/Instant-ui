@@ -28,6 +28,7 @@ struct SodiumPlusConfig {
     bool framebuffer_bind_cache = true;
     bool fast_leaves = true;
     bool entity_frustum_culling = false;
+    bool native_perspective_culling = false;
 };
 
 } // namespace bedrock_sodium
@@ -80,6 +81,8 @@ template <> struct Schema<bedrock_sodium::SodiumPlusConfig> {
             return {"Fast Leaves", "Use opaque Bedrock leaves to reduce transparent-leaf rendering work. Applied before the next Minecraft startup."};
         if (name == "entity_frustum_culling")
             return {"Experimental Entity Culling", "Conservative Player-camera actor-queue culling for the exact Bedrock 1.26.70.03_RC2 ARM64 build. OFF by default; never changes entity simulation."};
+        if (name == "native_perspective_culling")
+            return {"Experimental Native Perspective Culling", "Requests Bedrock's verified native perspective chunk selector on the exact 1.26.70 ARM64 build. Does not change render distance. OFF by default; yielded to Catalyst."};
         return {};
     }
 };
