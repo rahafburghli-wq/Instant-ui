@@ -249,9 +249,10 @@ void filterPlayerActorQueue(void *camera) noexcept {
         !gReady.load(std::memory_order_acquire)) return;
 
     const auto cameraAddress = reinterpret_cast<uintptr_t>(camera);
+    if (!validPointer(cameraAddress)) return;
     uintptr_t vtable = 0;
-    if (!readExact(gImage, cameraAddress, vtable) ||
-        vtable != gImage.base + kPlayerCameraVtable) return;
+    std::memcpy(&vtable, reinterpret_cast<const void *>(cameraAddress), sizeof(vtable));
+    if (vtable != gImage.base + kPlayerCameraVtable) return;
 
     // Re-check the method table and type at runtime. This keeps accidental
     // calls from other renderer/camera objects on the original path.
@@ -392,13 +393,15 @@ bool ensureInstalled() noexcept {
     std::lock_guard<std::mutex> lock(gInstallMutex);
     if (!gEnabled.load(std::memory_order_relaxed)) return false;
     if (gReady.load(std::memory_order_relaxed)) return true;
+    if (gInstallAttempted.load(std::memory_order_acquire)) return false;
 
     gImage = {};
     dl_iterate_phdr(&inspectGameImage, &gImage);
     if (!gImage.found) {
-        gStatus = "Unavailable: libminecraftpe.so is not loaded yet.";
+        gStatus = "Waiting: libminecraftpe.so is not loaded yet.";
         return false;
     }
+    gInstallAttempted.store(true, std::memory_order_release);
     if (!gImage.buildIdMatches) {
         gStatus = "Unavailable: this is not the verified Bedrock 1.26.70.03_RC2 ARM64 engine build.";
         gInstallAttempted.store(true, std::memory_order_release);
@@ -449,7 +452,9 @@ std::uint64_t culledDrawCalls() noexcept {
 
 std::string status() {
     std::lock_guard<std::mutex> lock(gInstallMutex);
-    return gStatus + " Culled actor draws: " +
+    return gStatus + " Culling: " +
+           (gEnabled.load(std::memory_order_relaxed) ? "ON" : "OFF") +
+           ". Culled actor draws: " +
            std::to_string(gCulledActors.load(std::memory_order_relaxed)) + ".";
 }
 
