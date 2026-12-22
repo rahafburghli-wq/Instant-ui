@@ -7,7 +7,7 @@ namespace bedrock_sodium::native_render {
 
 bool install(bool, bool) { return false; }
 
-void configure(bool, bool, bool, bool, bool) {}
+void configure(bool, bool, bool, bool, bool, bool) {}
 
 void shutdown() {}
 
