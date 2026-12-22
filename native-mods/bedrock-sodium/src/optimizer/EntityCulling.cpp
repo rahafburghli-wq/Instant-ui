@@ -7,6 +7,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <elf.h>
 #include <link.h>
 #include <mutex>
 #include <string>
