@@ -2,6 +2,7 @@
 #include "mod/SodiumPlusConfig.h"
 #include "optimizer/DeviceProfile.h"
 #include "optimizer/EntityCulling.h"
+#include "optimizer/NativeRenderOptimizations.h"
 
 #include <EGL/egl.h>
 #include <GLES3/gl3.h>
@@ -342,6 +343,8 @@ SodiumPlusConfig configSnapshotFromRuntime() {
     config.fast_leaves = gFastLeaves.load(std::memory_order_relaxed);
     config.entity_frustum_culling =
         gEntityFrustumCulling.load(std::memory_order_relaxed);
+    config.native_perspective_culling =
+        gNativePerspectiveCulling.load(std::memory_order_relaxed);
     return config;
 }
 
@@ -394,6 +397,8 @@ void applyPersistedConfig() {
     gEntityFrustumCulling.store(config.entity_frustum_culling,
                                 std::memory_order_relaxed);
     entity_culling::setEnabled(config.entity_frustum_culling);
+    gNativePerspectiveCulling.store(config.native_perspective_culling,
+                                    std::memory_order_relaxed);
 }
 
 std::atomic<std::uint64_t> gArrayBufferCacheEpoch{1};
@@ -590,6 +595,12 @@ EGLBoolean swapBuffersDetour(EGLDisplay display, EGLSurface surface) {
         // the saved opt-in setting has been enabled, and only on the exact build.
         entity_culling::ensureInstalled();
     }
+    native_render::configure(
+        moduleActive,
+        gArkeDetected.load(std::memory_order_relaxed),
+        gCatalystDetected.load(std::memory_order_relaxed),
+        gNativePerspectiveCulling.load(std::memory_order_relaxed),
+        false, false);
     const bool disableVsync = moduleActive &&
         gDisableVsync.load(std::memory_order_relaxed) &&
         !gCatalystDetected.load(std::memory_order_relaxed);
@@ -1250,6 +1261,12 @@ void onModuleToggle(std::string_view, bool enabled) {
     gModuleEnabled.store(enabled, std::memory_order_relaxed);
     entity_culling::setEnabled(
         enabled && gEntityFrustumCulling.load(std::memory_order_relaxed));
+    native_render::configure(
+        enabled,
+        gArkeDetected.load(std::memory_order_relaxed),
+        gCatalystDetected.load(std::memory_order_relaxed),
+        gNativePerspectiveCulling.load(std::memory_order_relaxed),
+        false, false);
     refreshActiveGlCacheMask();
     refreshTrackGlStats();
     invalidateGlStateCaches();
@@ -1325,6 +1342,13 @@ void onConfigChanged(std::string_view, std::string_view key,
         gEntityFrustumCulling.store(enabled, std::memory_order_relaxed);
         entity_culling::setEnabled(
             enabled && gModuleEnabled.load(std::memory_order_relaxed));
+    } else if (key == "native_perspective_culling") {
+        gNativePerspectiveCulling.store(enabled, std::memory_order_relaxed);
+        native_render::configure(
+            gModuleEnabled.load(std::memory_order_relaxed),
+            gArkeDetected.load(std::memory_order_relaxed),
+            gCatalystDetected.load(std::memory_order_relaxed),
+            enabled, false, false);
     } else if (key == "disable_vsync") {
         gManualVsyncOverride.store(true, std::memory_order_relaxed);
         gDisableVsync.store(enabled, std::memory_order_relaxed);
@@ -1586,6 +1610,13 @@ void refreshSettingsSchema() {
     addInfoNode(schema, "entity_culling_status", "graphics", "Entity culling status",
                 entity_culling::status());
 
+    addToggleNode(schema, "native_perspective_culling", "graphics",
+        "Experimental Native Perspective Culling",
+        "Uses Bedrock's verified native perspective chunk selector for the exact 1.26.70 ARM64 build. It does not change render distance. OFF by default; Catalyst retains control of its own chunk selector.",
+        gNativePerspectiveCulling.load(std::memory_order_relaxed));
+    addInfoNode(schema, "native_perspective_culling_status", "graphics",
+        "Native perspective culling status", native_render::status());
+
     addToggleNode(schema, "fast_leaves", "graphics", "Fast Leaves",
         "Use opaque leaves to reduce transparent-leaf rendering work. The setting is applied to this LeviLauncher instance before Bedrock starts; restart Minecraft after changing it.",
         gFastLeaves.load(std::memory_order_relaxed));
@@ -1781,6 +1812,7 @@ bool BedrockSodiumMod::enable() {
 bool BedrockSodiumMod::disable() {
     detail::gModuleEnabled.store(false, std::memory_order_relaxed);
     entity_culling::shutdown();
+    native_render::shutdown();
     detail::gActiveGlCacheMask.store(0, std::memory_order_release);
     detail::gTrackGlStats.store(false, std::memory_order_relaxed);
     detail::gProgramBindCache.store(false, std::memory_order_relaxed);
