@@ -582,6 +582,7 @@ EGLBoolean swapBuffersDetour(EGLDisplay display, EGLSurface surface) {
 
     const bool moduleActive = gModuleEnabled.load(std::memory_order_relaxed);
     const bool cullingRequested = moduleActive &&
+        !gArkeDetected.load(std::memory_order_relaxed) &&
         gEntityFrustumCulling.load(std::memory_order_relaxed);
     entity_culling::setEnabled(cullingRequested);
     if (cullingRequested) {
