@@ -27,6 +27,7 @@ struct SodiumPlusConfig {
     bool manual_framebuffer_cache_override = false;
     bool framebuffer_bind_cache = true;
     bool fast_leaves = true;
+    bool entity_frustum_culling = false;
 };
 
 } // namespace bedrock_sodium
@@ -77,6 +78,8 @@ template <> struct Schema<bedrock_sodium::SodiumPlusConfig> {
             return {"Framebuffer Bind Cache", "Skip repeated OpenGL framebuffer binds when the cache is available and safe."};
         if (name == "fast_leaves")
             return {"Fast Leaves", "Use opaque Bedrock leaves to reduce transparent-leaf rendering work. Applied before the next Minecraft startup."};
+        if (name == "entity_frustum_culling")
+            return {"Experimental Entity Culling", "Conservative Player-camera actor-queue culling for the exact Bedrock 1.26.70.03_RC2 ARM64 build. OFF by default; never changes entity simulation."};
         return {};
     }
 };
