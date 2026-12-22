@@ -234,6 +234,7 @@ std::atomic<bool> gChunkRequested{true};
 std::atomic<bool> gBeaconRequested{true};
 std::atomic<bool> gTerrainRequested{false};
 std::atomic<bool> gChunkQuarantined{false};
+std::atomic<std::uint64_t> gPerspectiveSelectorSwitches{0};
 
 using SelectCuller = void (*)(void *, uint8_t);
 SelectCuller gOriginalSelect0{};
@@ -271,6 +272,8 @@ void selectCullerDetour(void *self, uint8_t mode) {
         // If the engine does not confirm the requested native selector, stop
         // changing later calls rather than repeatedly forcing an uncertain state.
         gChunkQuarantined.store(true, std::memory_order_release);
+    } else {
+        gPerspectiveSelectorSwitches.fetch_add(1, std::memory_order_relaxed);
     }
 }
 
@@ -753,26 +756,36 @@ bool install(bool arkeDetected, bool catalystDetected) {
         return false;
     }
 
-    const bool chunk = catalystDetected ? false : installChunkCulling();
-    const bool beacon = installBeaconCulling();
-    const bool terrain = installTerrainAtlasDownscaling();
+    const bool chunkRequested = gChunkRequested.load(std::memory_order_relaxed);
+    const bool beaconRequested = gBeaconRequested.load(std::memory_order_relaxed);
+    const bool terrainRequested = gTerrainRequested.load(std::memory_order_relaxed);
+    const bool chunk = !catalystDetected && chunkRequested && installChunkCulling();
+    const bool beacon = beaconRequested && installBeaconCulling();
+    const bool terrain = terrainRequested && installTerrainAtlasDownscaling();
 
     gStatus = std::string("Bedrock 1.26.70 verified | Native chunk selector: ") +
-        (catalystDetected ? "yielded to Catalyst" : (chunk ? "ready" : "unavailable")) +
+        (catalystDetected ? "yielded to Catalyst" :
+         (!chunkRequested ? "OFF" : (chunk ? "ready" : "unavailable"))) +
         " | Beacon beam culling: " + (beacon ? "ready" : "unavailable") +
         " | Terrain atlas reduction: " + (terrain ? "ready (optional)" : "unavailable");
     return chunk || beacon || terrain;
 }
 
-void configure(bool moduleEnabled, bool arkeDetected,
+void configure(bool moduleEnabled, bool arkeDetected, bool catalystDetected,
                bool chunkCulling, bool beaconCulling,
                bool terrainAtlasDownscale) {
-    if (!gInstalled && moduleEnabled && !arkeDetected) install(false, false);
-    const bool runtime = moduleEnabled && !arkeDetected && gImage.buildIdMatches;
-    gRuntimeEnabled.store(runtime, std::memory_order_release);
-    gChunkRequested.store(chunkCulling, std::memory_order_relaxed);
+    gChunkRequested.store(chunkCulling && !catalystDetected, std::memory_order_relaxed);
     gBeaconRequested.store(beaconCulling, std::memory_order_relaxed);
     gTerrainRequested.store(terrainAtlasDownscale, std::memory_order_relaxed);
+
+    const bool wantsAnyNativeOptimization =
+        chunkCulling || beaconCulling || terrainAtlasDownscale;
+    if (!gInstalled && moduleEnabled && !arkeDetected && wantsAnyNativeOptimization) {
+        install(arkeDetected, catalystDetected);
+    }
+    const bool runtime =
+        moduleEnabled && !arkeDetected && gInstalled && gImage.buildIdMatches;
+    gRuntimeEnabled.store(runtime, std::memory_order_release);
 }
 
 void shutdown() {
@@ -791,12 +804,28 @@ void shutdown() {
     gBeaconSegmentCallPc = 0;
     gTerrainPackCallPc = 0;
     gInstalled = false;
+    gChunkQuarantined.store(false, std::memory_order_relaxed);
+    gPerspectiveSelectorSwitches.store(0, std::memory_order_relaxed);
     gImage = {};
     gStatus = "Native rendering optimizations have not been initialized.";
 }
 
 std::string status() {
-    return gStatus;
+    std::string result = gStatus;
+    result += " | Perspective selector: ";
+    if (!gChunkRequested.load(std::memory_order_relaxed)) {
+        result += "OFF";
+    } else if (gChunkQuarantined.load(std::memory_order_relaxed)) {
+        result += "QUARANTINED (native selector verification failed)";
+    } else if (gChunkHook0.installed() && gChunkHook1.installed() &&
+               gRuntimeEnabled.load(std::memory_order_relaxed)) {
+        result += "ACTIVE | confirmed switches: ";
+        result += std::to_string(
+            gPerspectiveSelectorSwitches.load(std::memory_order_relaxed));
+    } else {
+        result += "REQUESTED BUT UNAVAILABLE";
+    }
+    return result;
 }
 
 } // namespace bedrock_sodium::native_render
