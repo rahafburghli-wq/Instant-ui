@@ -290,6 +290,7 @@ void selectCullerDetour(void *self, uint8_t mode) {
             // If the engine does not confirm the requested native selector,
             // stop changing later calls rather than repeatedly forcing an
             // uncertain state.
+            original(self, 3); // Restore the engine's original selector on verification failure.
             gChunkQuarantined.store(true, std::memory_order_release);
             return;
         }
