@@ -26,6 +26,9 @@ struct SodiumPlusConfig {
     bool vertex_array_bind_cache = true;
     bool manual_framebuffer_cache_override = false;
     bool framebuffer_bind_cache = true;
+    bool fast_leaves = true;
+    bool entity_frustum_culling = false;
+    bool native_perspective_culling = false;
 };
 
 } // namespace bedrock_sodium
@@ -74,6 +77,12 @@ template <> struct Schema<bedrock_sodium::SodiumPlusConfig> {
             return {"Manual Framebuffer Cache Override", "Legacy setting; ignored because the Framebuffer Bind Cache is locked ON."};
         if (name == "framebuffer_bind_cache")
             return {"Framebuffer Bind Cache", "Skip repeated OpenGL framebuffer binds when the cache is available and safe."};
+        if (name == "fast_leaves")
+            return {"Fast Leaves", "Writes Bedrock's gfx_transparentleaves preference before startup (0 = opaque, 1 = transparent). The status confirms the options file write, not the in-game visual result."};
+        if (name == "entity_frustum_culling")
+            return {"Experimental Entity Culling", "Conservative Player-camera actor-queue culling for the exact Bedrock 1.26.70.03_RC2 ARM64 build. OFF by default; never changes entity simulation."};
+        if (name == "native_perspective_culling")
+            return {"Experimental Native Perspective Culling", "Requests Bedrock's verified native perspective chunk selector on the exact 1.26.70 ARM64 build. Does not change render distance. OFF by default; yielded to Catalyst."};
         return {};
     }
 };

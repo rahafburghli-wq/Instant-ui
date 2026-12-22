@@ -1,6 +1,8 @@
 #include "mod/BedrockSodium.h"
 #include "mod/SodiumPlusConfig.h"
 #include "optimizer/DeviceProfile.h"
+#include "optimizer/EntityCulling.h"
+#include "optimizer/NativeRenderOptimizations.h"
 
 #include <EGL/egl.h>
 #include <GLES3/gl3.h>
@@ -58,6 +60,15 @@ std::atomic<int> gHudRefreshMs{500};
 std::atomic<bool> gArkeDetected{false};
 std::atomic<bool> gCatalystDetected{false};
 std::atomic<bool> gAmpereLiteDetected{false};
+std::atomic<bool> gNativePerspectiveCulling{false};
+std::atomic<bool> gFastLeaves{true};
+// Experimental actor-queue culling is explicitly opt-in.
+std::atomic<bool> gEntityFrustumCulling{false};
+constexpr int kFastLeavesStatusPending = 0;
+constexpr int kFastLeavesStatusApplied = 1;
+constexpr int kFastLeavesStatusMissing = 2;
+constexpr int kFastLeavesStatusFailed = 3;
+std::atomic<int> gFastLeavesStatus{kFastLeavesStatusPending};
 std::atomic<bool> gStateCallCulling{true};
 std::atomic<bool> gDisableVsync{false};
 std::atomic<bool> gProgramBindCache{false};
@@ -157,6 +168,160 @@ ExternalPerformanceMods detectExternalPerformanceMods(
     return detected;
 }
 
+
+bool profileUsesVersionIsolation(const std::filesystem::path &profileRoot) {
+    const bool fallback = profileRoot.filename() != "com.mojang";
+    const auto metadataPath = profileRoot / "metadata" / "profile.json";
+    std::error_code ec;
+    const auto size = std::filesystem::file_size(metadataPath, ec);
+    if (ec || size == 0 || size > 32768) return fallback;
+
+    std::ifstream metadataFile(metadataPath, std::ios::binary);
+    if (!metadataFile) return fallback;
+    std::string metadata(static_cast<std::size_t>(size), '\0');
+    metadataFile.read(metadata.data(), static_cast<std::streamsize>(metadata.size()));
+    if (!metadataFile && !metadataFile.eof()) return fallback;
+
+    const auto key = metadata.find("\"versionIsolation\"");
+    if (key == std::string::npos) return fallback;
+    const auto colon = metadata.find(':', key);
+    if (colon == std::string::npos) return fallback;
+    const auto valueStart = metadata.find_first_not_of(" \t\r\n", colon + 1);
+    if (valueStart == std::string::npos) return fallback;
+    if (metadata.compare(valueStart, 4, "true") == 0) return true;
+    if (metadata.compare(valueStart, 5, "false") == 0) return false;
+    return fallback;
+}
+
+std::string fastLeavesStatusText() {
+    switch (gFastLeavesStatus.load(std::memory_order_relaxed)) {
+    case kFastLeavesStatusApplied:
+        return gFastLeaves.load(std::memory_order_relaxed)
+            ? "options.txt was updated to request opaque leaves (gfx_transparentleaves:0). File-write success does not independently confirm the in-game visual result."
+            : "options.txt was updated to request transparent leaves (gfx_transparentleaves:1). File-write success does not independently confirm the in-game visual result.";
+    case kFastLeavesStatusMissing:
+        return "Fast Leaves was not applied: options.txt for this instance was not found.";
+    case kFastLeavesStatusFailed:
+        return "Fast Leaves could not update options.txt. The original file was left intact.";
+    default:
+        return "Fast Leaves setting saved. Restart Minecraft to apply the change.";
+    }
+}
+
+int applyFastLeavesToOptions(const std::filesystem::path &modDirectory, bool enabled) {
+    // LeviLauncher stores this mod in <app-root>/minecraft/<profile>/mods/<mod>.
+    // Follow that profile's own metadata so isolated and shared instances do
+    // not write settings into one another.
+    const auto profileRoot = modDirectory.parent_path().parent_path();
+    const auto minecraftRoot = profileRoot.parent_path();
+    const auto appRoot = minecraftRoot.parent_path();
+    if (profileRoot.empty() || minecraftRoot.empty() || appRoot.empty()) {
+        return kFastLeavesStatusMissing;
+    }
+
+    const auto gameRelative =
+        std::filesystem::path("games") / "com.mojang" / "minecraftpe" / "options.txt";
+    std::array<std::filesystem::path, 5> candidates{};
+    std::size_t candidateCount = 0;
+
+    if (profileUsesVersionIsolation(profileRoot)) {
+        candidates[candidateCount++] = profileRoot / "internal" / gameRelative;
+        candidates[candidateCount++] = profileRoot / "external" / gameRelative;
+    } else {
+        const auto sharedRoot = minecraftRoot / "_shared";
+        candidates[candidateCount++] = sharedRoot / "internal" / gameRelative;
+        candidates[candidateCount++] = sharedRoot / "external" / gameRelative;
+
+        // Older LeviLauncher storage layouts used Android/data and the
+        // launcher-private data directory instead of the _shared folders.
+        const auto androidDirectory = appRoot.parent_path().parent_path();
+        const auto packageName = appRoot.filename();
+        candidates[candidateCount++] =
+            androidDirectory / "data" / packageName / "files" / gameRelative;
+        candidates[candidateCount++] =
+            std::filesystem::path("/data/user/0") / packageName / gameRelative;
+        candidates[candidateCount++] =
+            std::filesystem::path("/data/data") / packageName / gameRelative;
+    }
+
+    std::filesystem::path optionsPath;
+    std::filesystem::file_time_type newestTime{};
+    bool haveOptions = false;
+    for (std::size_t i = 0; i < candidateCount; ++i) {
+        std::error_code ec;
+        if (!std::filesystem::is_regular_file(candidates[i], ec) || ec) continue;
+        const auto size = std::filesystem::file_size(candidates[i], ec);
+        if (ec || size == 0 || size > 1024 * 1024) continue;
+        const auto modified = std::filesystem::last_write_time(candidates[i], ec);
+        if (ec) continue;
+        if (!haveOptions || modified > newestTime) {
+            optionsPath = candidates[i];
+            newestTime = modified;
+            haveOptions = true;
+        }
+    }
+    if (!haveOptions) return kFastLeavesStatusMissing;
+
+    std::error_code ec;
+    const auto originalSize = std::filesystem::file_size(optionsPath, ec);
+    if (ec || originalSize == 0 || originalSize > 1024 * 1024) {
+        return kFastLeavesStatusFailed;
+    }
+
+    std::ifstream input(optionsPath, std::ios::binary);
+    if (!input) return kFastLeavesStatusFailed;
+    std::string contents(static_cast<std::size_t>(originalSize), '\0');
+    input.read(contents.data(), static_cast<std::streamsize>(contents.size()));
+    if (input.gcount() != static_cast<std::streamsize>(contents.size())) {
+        return kFastLeavesStatusFailed;
+    }
+    input.close();
+
+    constexpr std::string_view setting = "gfx_transparentleaves:";
+    const std::string desiredValue = enabled ? "0" : "1";
+    const auto settingPosition = contents.find(setting);
+    if (settingPosition != std::string::npos) {
+        const auto valueStart = settingPosition + setting.size();
+        const auto valueEnd = contents.find_first_of("\r\n", valueStart);
+        const auto replaceEnd = valueEnd == std::string::npos ? contents.size() : valueEnd;
+        contents.replace(valueStart, replaceEnd - valueStart, desiredValue);
+    } else {
+        if (!contents.empty() && contents.back() != '\n' && contents.back() != '\r') {
+            contents.push_back('\n');
+        }
+        contents.append(setting);
+        contents.append(desiredValue);
+        contents.push_back('\n');
+    }
+
+    auto temporaryPath = optionsPath;
+    temporaryPath += ".sodiumplus.tmp";
+    {
+        std::ofstream output(temporaryPath, std::ios::binary | std::ios::trunc);
+        if (!output) return kFastLeavesStatusFailed;
+        output.write(contents.data(), static_cast<std::streamsize>(contents.size()));
+        output.flush();
+        if (!output.good()) {
+            output.close();
+            std::filesystem::remove(temporaryPath, ec);
+            return kFastLeavesStatusFailed;
+        }
+    }
+
+    // Preserve the original permissions and atomically replace only options.txt.
+    ec.clear();
+    const auto originalPermissions = std::filesystem::status(optionsPath, ec).permissions();
+    if (!ec) {
+        std::error_code permissionError;
+        std::filesystem::permissions(temporaryPath, originalPermissions, permissionError);
+    }
+    if (std::rename(temporaryPath.c_str(), optionsPath.c_str()) != 0) {
+        std::filesystem::remove(temporaryPath, ec);
+        return kFastLeavesStatusFailed;
+    }
+    return kFastLeavesStatusApplied;
+}
+
 SodiumPlusConfig configSnapshotFromRuntime() {
     SodiumPlusConfig config;
     config.auto_optimize = gAutoOptimize.load(std::memory_order_relaxed);
@@ -176,6 +341,11 @@ SodiumPlusConfig configSnapshotFromRuntime() {
     config.vertex_array_bind_cache = gVertexArrayBindCache.load(std::memory_order_relaxed);
     config.manual_framebuffer_cache_override = gManualFramebufferCacheOverride.load(std::memory_order_relaxed);
     config.framebuffer_bind_cache = gFramebufferBindCache.load(std::memory_order_relaxed);
+    config.fast_leaves = gFastLeaves.load(std::memory_order_relaxed);
+    config.entity_frustum_culling =
+        gEntityFrustumCulling.load(std::memory_order_relaxed);
+    config.native_perspective_culling =
+        gNativePerspectiveCulling.load(std::memory_order_relaxed);
     return config;
 }
 
@@ -224,6 +394,12 @@ void applyPersistedConfig() {
     gBufferBindCache.store(true, std::memory_order_relaxed);
     gVertexArrayBindCache.store(true, std::memory_order_relaxed);
     gFramebufferBindCache.store(true, std::memory_order_relaxed);
+    gFastLeaves.store(config.fast_leaves, std::memory_order_relaxed);
+    gEntityFrustumCulling.store(config.entity_frustum_culling,
+                                std::memory_order_relaxed);
+    entity_culling::setEnabled(config.entity_frustum_culling);
+    gNativePerspectiveCulling.store(config.native_perspective_culling,
+                                    std::memory_order_relaxed);
 }
 
 std::atomic<std::uint64_t> gArrayBufferCacheEpoch{1};
@@ -411,6 +587,21 @@ EGLBoolean swapBuffersDetour(EGLDisplay display, EGLSurface surface) {
     if (!original) return EGL_FALSE;
 
     const bool moduleActive = gModuleEnabled.load(std::memory_order_relaxed);
+    const bool cullingRequested = moduleActive &&
+        !gArkeDetected.load(std::memory_order_relaxed) &&
+        gEntityFrustumCulling.load(std::memory_order_relaxed);
+    entity_culling::setEnabled(cullingRequested);
+    if (cullingRequested) {
+        // The engine library is loaded by this point. Install once, only after
+        // the saved opt-in setting has been enabled, and only on the exact build.
+        entity_culling::ensureInstalled();
+    }
+    native_render::configure(
+        moduleActive,
+        gArkeDetected.load(std::memory_order_relaxed),
+        gCatalystDetected.load(std::memory_order_relaxed),
+        gNativePerspectiveCulling.load(std::memory_order_relaxed),
+        false, false);
     const bool disableVsync = moduleActive &&
         gDisableVsync.load(std::memory_order_relaxed) &&
         !gCatalystDetected.load(std::memory_order_relaxed);
@@ -547,12 +738,14 @@ void resetTextureCacheForCurrentContext() {
     if (sameContext && tTextureCache.epoch == epoch) return;
 
     if (sameContext && ((tTextureCache.epoch >> 32) == (epoch >> 32))) {
-        // Deletions can happen on a loader/render worker that shares this EGL
-        // context. Copy the bounded journal while holding the publisher lock,
-        // then replay it after releasing the lock. This keeps cache repair from
-        // holding up worker threads while the render thread scans its bindings.
-        std::array<TextureDeletionEvent, kTextureDeletionHistorySize> replayEvents{};
-        std::size_t replayCount = 0;
+        // Small deletion batches are common while streamed resources churn.
+        // Copy only deleted object names under the publisher lock; the render
+        // thread can then repair its local cache without a large event copy.
+        constexpr std::size_t kMaxDeletedObjects =
+            kTextureDeletionHistorySize * static_cast<std::size_t>(kMaxScannedDeleteBatch);
+        constexpr std::size_t kDirectMatchLimit = 8;
+        std::array<GLuint, kMaxDeletedObjects> deletedObjects;
+        std::size_t deletedCount = 0;
         bool fullInvalidation = false;
         bool replayReady = false;
         {
@@ -570,20 +763,41 @@ void resetTextureCacheForCurrentContext() {
                         fullInvalidation = true;
                         break;
                     }
-                    replayEvents[replayCount++] = event;
+                    for (std::uint8_t i = 0; i < event.count; ++i) {
+                        const GLuint object = event.objects[i];
+                        if (object != 0) deletedObjects[deletedCount++] = object;
+                    }
                 }
                 replayReady = true;
             }
         }
 
         if (replayReady) {
+            // For one or two tiny delete events, direct comparisons avoid
+            // clearing and probing a 512-entry hash table on the render thread.
+            const auto unitCount = static_cast<std::size_t>(std::clamp(
+                tTextureCache.maxUnits, 0, static_cast<GLint>(kTextureUnitCacheSize)));
             if (fullInvalidation) {
                 for (auto &unit : tTextureCache.valid) unit.fill(false);
+            } else if (deletedCount <= kDirectMatchLimit) {
+                for (std::size_t unit = 0; unit < unitCount; ++unit) {
+                    for (std::size_t target = 0; target < kTextureTargetCacheCount; ++target) {
+                        if (!tTextureCache.valid[unit][target]) continue;
+                        const GLuint binding = tTextureCache.bindings[unit][target];
+                        if (binding == 0) continue;
+                        for (std::size_t i = 0; i < deletedCount; ++i) {
+                            if (deletedObjects[i] == binding) {
+                                tTextureCache.valid[unit][target] = false;
+                                break;
+                            }
+                        }
+                    }
+                }
             } else {
                 constexpr std::size_t kDeletedTextureSetCapacity = 512;
                 constexpr std::size_t kDeletedTextureSetMask =
                     kDeletedTextureSetCapacity - 1;
-                std::array<GLuint, kDeletedTextureSetCapacity> deletedTextures{};
+                std::array<GLuint, kDeletedTextureSetCapacity> deletedTextureSet{};
                 const auto hashTexture = [](GLuint object) noexcept {
                     return static_cast<std::size_t>(
                         (static_cast<std::uint64_t>(object) * 11400714819323198485ull) >> 55);
@@ -591,21 +805,20 @@ void resetTextureCacheForCurrentContext() {
                 const auto addDeletedTexture = [&](GLuint object) noexcept {
                     if (object == 0) return;
                     std::size_t slot = hashTexture(object) & kDeletedTextureSetMask;
-                    while (deletedTextures[slot] != 0 && deletedTextures[slot] != object)
+                    while (deletedTextureSet[slot] != 0 &&
+                           deletedTextureSet[slot] != object)
                         slot = (slot + 1) & kDeletedTextureSetMask;
-                    deletedTextures[slot] = object;
+                    deletedTextureSet[slot] = object;
                 };
-                for (std::size_t eventIndex = 0; eventIndex < replayCount; ++eventIndex) {
-                    const auto &event = replayEvents[eventIndex];
-                    for (std::uint8_t i = 0; i < event.count; ++i)
-                        addDeletedTexture(event.objects[i]);
-                }
+                for (std::size_t i = 0; i < deletedCount; ++i)
+                    addDeletedTexture(deletedObjects[i]);
+
                 const auto isDeletedTexture = [&](GLuint object) noexcept {
                     if (object == 0) return false;
                     std::size_t slot = hashTexture(object) & kDeletedTextureSetMask;
                     for (std::size_t probe = 0; probe < kDeletedTextureSetCapacity; ++probe) {
-                        if (deletedTextures[slot] == 0) return false;
-                        if (deletedTextures[slot] == object) return true;
+                        if (deletedTextureSet[slot] == 0) return false;
+                        if (deletedTextureSet[slot] == object) return true;
                         slot = (slot + 1) & kDeletedTextureSetMask;
                     }
                     return false;
@@ -613,8 +826,6 @@ void resetTextureCacheForCurrentContext() {
 
                 // Scan each cached binding once, regardless of how many
                 // deletion events arrived during the resource burst.
-                const auto unitCount = static_cast<std::size_t>(std::clamp(
-                    tTextureCache.maxUnits, 0, static_cast<GLint>(kTextureUnitCacheSize)));
                 for (std::size_t unit = 0; unit < unitCount; ++unit) {
                     for (std::size_t target = 0; target < kTextureTargetCacheCount; ++target) {
                         if (tTextureCache.valid[unit][target] &&
@@ -1049,6 +1260,14 @@ void linkProgramDetour(GLuint program) {
 
 void onModuleToggle(std::string_view, bool enabled) {
     gModuleEnabled.store(enabled, std::memory_order_relaxed);
+    entity_culling::setEnabled(
+        enabled && gEntityFrustumCulling.load(std::memory_order_relaxed));
+    native_render::configure(
+        enabled,
+        gArkeDetected.load(std::memory_order_relaxed),
+        gCatalystDetected.load(std::memory_order_relaxed),
+        gNativePerspectiveCulling.load(std::memory_order_relaxed),
+        false, false);
     refreshActiveGlCacheMask();
     refreshTrackGlStats();
     invalidateGlStateCaches();
@@ -1115,6 +1334,22 @@ void onConfigChanged(std::string_view, std::string_view key,
         gStateCallCulling.store(true, std::memory_order_relaxed);
         gPipelineStateCache.store(false, std::memory_order_relaxed);
         invalidateGlStateCaches();
+    } else if (key == "fast_leaves") {
+        gFastLeaves.store(enabled, std::memory_order_relaxed);
+        // Bedrock reads options.txt during startup and may rewrite it on exit.
+        // Save the choice now, but apply it safely at the next native-mod enable.
+        gFastLeavesStatus.store(kFastLeavesStatusPending, std::memory_order_relaxed);
+    } else if (key == "entity_frustum_culling") {
+        gEntityFrustumCulling.store(enabled, std::memory_order_relaxed);
+        entity_culling::setEnabled(
+            enabled && gModuleEnabled.load(std::memory_order_relaxed));
+    } else if (key == "native_perspective_culling") {
+        gNativePerspectiveCulling.store(enabled, std::memory_order_relaxed);
+        native_render::configure(
+            gModuleEnabled.load(std::memory_order_relaxed),
+            gArkeDetected.load(std::memory_order_relaxed),
+            gCatalystDetected.load(std::memory_order_relaxed),
+            enabled, false, false);
     } else if (key == "disable_vsync") {
         gManualVsyncOverride.store(true, std::memory_order_relaxed);
         gDisableVsync.store(enabled, std::memory_order_relaxed);
@@ -1369,8 +1604,25 @@ void refreshSettingsSchema() {
                 "Additional graphics-state caching",
                 "Skips repeated enable/disable calls for selected non-indexed GLES capabilities (depth, cull, stencil and related states). Indexed scissor and blend state are deliberately excluded. It does not skip draw calls or hide entities.");
 
-    addInfoNode(schema, "entity_culling_status", "graphics", "Entity / block-entity culling",
-                "Entity and block-entity visibility culling are not included; Sodium+ leaves Bedrock's native visibility and chunk-selection paths unchanged.");
+    addToggleNode(schema, "entity_frustum_culling", "graphics",
+        "Experimental Entity Culling",
+        "Conservative 85-degree Player-camera actor-queue filter for the exact Bedrock 1.26.70.03_RC2 ARM64 build. It preserves players and shadow-only entries, does not change entity simulation, and is OFF by default. Enable only for testing; restart is recommended after changing it.",
+        gEntityFrustumCulling.load(std::memory_order_relaxed));
+    addInfoNode(schema, "entity_culling_status", "graphics", "Entity culling status",
+                entity_culling::status());
+
+    addToggleNode(schema, "native_perspective_culling", "graphics",
+        "Experimental Native Perspective Culling",
+        "Uses Bedrock's verified native perspective chunk selector for the exact 1.26.70 ARM64 build. It does not change render distance. OFF by default; Catalyst retains control of its own chunk selector.",
+        gNativePerspectiveCulling.load(std::memory_order_relaxed));
+    addInfoNode(schema, "native_perspective_culling_status", "graphics",
+        "Native perspective culling status", native_render::status());
+
+    addToggleNode(schema, "fast_leaves", "graphics", "Fast Leaves",
+        "Writes gfx_transparentleaves:0 for opaque leaves or 1 for transparent leaves before Minecraft starts. Restart Minecraft after changing it; file-write status does not independently confirm the visual result.",
+        gFastLeaves.load(std::memory_order_relaxed));
+    addInfoNode(schema, "fast_leaves_status", "graphics", "Fast Leaves status",
+                fastLeavesStatusText());
 
     addInfoNode(schema, "shader_compatibility", "graphics", "Shader-mod compatibility",
                 gArkeDetected.load(std::memory_order_relaxed)
@@ -1497,6 +1749,21 @@ bool BedrockSodiumMod::enable() {
     detail::gCatalystDetected.store(externalMods.catalyst, std::memory_order_relaxed);
     detail::gAmpereLiteDetected.store(externalMods.ampereLite, std::memory_order_relaxed);
 
+    // LeviLauncher enables native mods before Minecraft's activity initializes
+    // Bedrock, so its options file can be updated before Bedrock reads it.
+    detail::applyPersistedConfig();
+    const int fastLeavesStatus = detail::applyFastLeavesToOptions(
+        mSelf.getModDir(), detail::gFastLeaves.load(std::memory_order_relaxed));
+    detail::gFastLeavesStatus.store(fastLeavesStatus, std::memory_order_relaxed);
+    if (fastLeavesStatus == detail::kFastLeavesStatusMissing) {
+        mSelf.getLogger().warn("Fast Leaves was not applied: current instance options.txt was not found.");
+    } else if (fastLeavesStatus == detail::kFastLeavesStatusFailed) {
+        mSelf.getLogger().warn("Fast Leaves could not update current instance options.txt; original file was left intact.");
+    } else {
+        mSelf.getLogger().info("Fast Leaves applied to current instance options.txt: {}",
+            detail::gFastLeaves.load(std::memory_order_relaxed) ? "opaque" : "transparent");
+    }
+
     if (arkeDetected) {
         mSelf.getLogger().warn(
             "Arke detected: always-on skip preferences remain ON, but OpenGL ES state-cache execution is paused for shader compatibility");
@@ -1525,7 +1792,6 @@ bool BedrockSodiumMod::enable() {
     }
 
     const bool hooksReady = installHooks();
-    detail::applyPersistedConfig();
     detail::applyAutomaticProfile();
     detail::refreshSettingsSchema();
     if (!hooksReady) {
@@ -1546,6 +1812,8 @@ bool BedrockSodiumMod::enable() {
 
 bool BedrockSodiumMod::disable() {
     detail::gModuleEnabled.store(false, std::memory_order_relaxed);
+    entity_culling::shutdown();
+    native_render::shutdown();
     detail::gActiveGlCacheMask.store(0, std::memory_order_release);
     detail::gTrackGlStats.store(false, std::memory_order_relaxed);
     detail::gProgramBindCache.store(false, std::memory_order_relaxed);
