@@ -60,6 +60,7 @@ std::atomic<int> gHudRefreshMs{500};
 std::atomic<bool> gArkeDetected{false};
 std::atomic<bool> gCatalystDetected{false};
 std::atomic<bool> gAmpereLiteDetected{false};
+std::atomic<bool> gNativePerspectiveCulling{false};
 std::atomic<bool> gFastLeaves{true};
 // Experimental actor-queue culling is explicitly opt-in.
 std::atomic<bool> gEntityFrustumCulling{false};
