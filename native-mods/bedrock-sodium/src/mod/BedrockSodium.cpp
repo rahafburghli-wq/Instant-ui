@@ -1,6 +1,7 @@
 #include "mod/BedrockSodium.h"
 #include "mod/SodiumPlusConfig.h"
 #include "optimizer/DeviceProfile.h"
+#include "optimizer/EntityCulling.h"
 
 #include <EGL/egl.h>
 #include <GLES3/gl3.h>
@@ -59,6 +60,8 @@ std::atomic<bool> gArkeDetected{false};
 std::atomic<bool> gCatalystDetected{false};
 std::atomic<bool> gAmpereLiteDetected{false};
 std::atomic<bool> gFastLeaves{true};
+// Experimental actor-queue culling is explicitly opt-in.
+std::atomic<bool> gEntityFrustumCulling{false};
 constexpr int kFastLeavesStatusPending = 0;
 constexpr int kFastLeavesStatusApplied = 1;
 constexpr int kFastLeavesStatusMissing = 2;
@@ -337,6 +340,8 @@ SodiumPlusConfig configSnapshotFromRuntime() {
     config.manual_framebuffer_cache_override = gManualFramebufferCacheOverride.load(std::memory_order_relaxed);
     config.framebuffer_bind_cache = gFramebufferBindCache.load(std::memory_order_relaxed);
     config.fast_leaves = gFastLeaves.load(std::memory_order_relaxed);
+    config.entity_frustum_culling =
+        gEntityFrustumCulling.load(std::memory_order_relaxed);
     return config;
 }
 
@@ -386,6 +391,9 @@ void applyPersistedConfig() {
     gVertexArrayBindCache.store(true, std::memory_order_relaxed);
     gFramebufferBindCache.store(true, std::memory_order_relaxed);
     gFastLeaves.store(config.fast_leaves, std::memory_order_relaxed);
+    gEntityFrustumCulling.store(config.entity_frustum_culling,
+                                std::memory_order_relaxed);
+    entity_culling::setEnabled(config.entity_frustum_culling);
 }
 
 std::atomic<std::uint64_t> gArrayBufferCacheEpoch{1};
@@ -573,6 +581,14 @@ EGLBoolean swapBuffersDetour(EGLDisplay display, EGLSurface surface) {
     if (!original) return EGL_FALSE;
 
     const bool moduleActive = gModuleEnabled.load(std::memory_order_relaxed);
+    const bool cullingRequested = moduleActive &&
+        gEntityFrustumCulling.load(std::memory_order_relaxed);
+    entity_culling::setEnabled(cullingRequested);
+    if (cullingRequested) {
+        // The engine library is loaded by this point. Install once, only after
+        // the saved opt-in setting has been enabled, and only on the exact build.
+        entity_culling::ensureInstalled();
+    }
     const bool disableVsync = moduleActive &&
         gDisableVsync.load(std::memory_order_relaxed) &&
         !gCatalystDetected.load(std::memory_order_relaxed);
@@ -1231,6 +1247,8 @@ void linkProgramDetour(GLuint program) {
 
 void onModuleToggle(std::string_view, bool enabled) {
     gModuleEnabled.store(enabled, std::memory_order_relaxed);
+    entity_culling::setEnabled(
+        enabled && gEntityFrustumCulling.load(std::memory_order_relaxed));
     refreshActiveGlCacheMask();
     refreshTrackGlStats();
     invalidateGlStateCaches();
@@ -1302,6 +1320,10 @@ void onConfigChanged(std::string_view, std::string_view key,
         // Bedrock reads options.txt during startup and may rewrite it on exit.
         // Save the choice now, but apply it safely at the next native-mod enable.
         gFastLeavesStatus.store(kFastLeavesStatusPending, std::memory_order_relaxed);
+    } else if (key == "entity_frustum_culling") {
+        gEntityFrustumCulling.store(enabled, std::memory_order_relaxed);
+        entity_culling::setEnabled(
+            enabled && gModuleEnabled.load(std::memory_order_relaxed));
     } else if (key == "disable_vsync") {
         gManualVsyncOverride.store(true, std::memory_order_relaxed);
         gDisableVsync.store(enabled, std::memory_order_relaxed);
@@ -1556,8 +1578,12 @@ void refreshSettingsSchema() {
                 "Additional graphics-state caching",
                 "Skips repeated enable/disable calls for selected non-indexed GLES capabilities (depth, cull, stencil and related states). Indexed scissor and blend state are deliberately excluded. It does not skip draw calls or hide entities.");
 
-    addInfoNode(schema, "entity_culling_status", "graphics", "Entity / block-entity culling",
-                "Entity and block-entity visibility culling are not included; Sodium+ leaves Bedrock's native visibility and chunk-selection paths unchanged.");
+    addToggleNode(schema, "entity_frustum_culling", "graphics",
+        "Experimental Entity Culling",
+        "Conservative 85-degree Player-camera actor-queue filter for the exact Bedrock 1.26.70.03_RC2 ARM64 build. It preserves players and shadow-only entries, does not change entity simulation, and is OFF by default. Enable only for testing; restart is recommended after changing it.",
+        gEntityFrustumCulling.load(std::memory_order_relaxed));
+    addInfoNode(schema, "entity_culling_status", "graphics", "Entity culling status",
+                entity_culling::status());
 
     addToggleNode(schema, "fast_leaves", "graphics", "Fast Leaves",
         "Use opaque leaves to reduce transparent-leaf rendering work. The setting is applied to this LeviLauncher instance before Bedrock starts; restart Minecraft after changing it.",
@@ -1753,6 +1779,7 @@ bool BedrockSodiumMod::enable() {
 
 bool BedrockSodiumMod::disable() {
     detail::gModuleEnabled.store(false, std::memory_order_relaxed);
+    entity_culling::shutdown();
     detail::gActiveGlCacheMask.store(0, std::memory_order_release);
     detail::gTrackGlStats.store(false, std::memory_order_relaxed);
     detail::gProgramBindCache.store(false, std::memory_order_relaxed);
