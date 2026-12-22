@@ -197,8 +197,8 @@ std::string fastLeavesStatusText() {
     switch (gFastLeavesStatus.load(std::memory_order_relaxed)) {
     case kFastLeavesStatusApplied:
         return gFastLeaves.load(std::memory_order_relaxed)
-            ? "Fast Leaves is ON for this launch. Opaque leaves are selected."
-            : "Fast Leaves is OFF for this launch. Transparent leaves are selected.";
+            ? "options.txt was updated to request opaque leaves (gfx_transparentleaves:0). File-write success does not independently confirm the in-game visual result."
+            : "options.txt was updated to request transparent leaves (gfx_transparentleaves:1). File-write success does not independently confirm the in-game visual result.";
     case kFastLeavesStatusMissing:
         return "Fast Leaves was not applied: options.txt for this instance was not found.";
     case kFastLeavesStatusFailed:
@@ -1619,7 +1619,7 @@ void refreshSettingsSchema() {
         "Native perspective culling status", native_render::status());
 
     addToggleNode(schema, "fast_leaves", "graphics", "Fast Leaves",
-        "Use opaque leaves to reduce transparent-leaf rendering work. The setting is applied to this LeviLauncher instance before Bedrock starts; restart Minecraft after changing it.",
+        "Writes gfx_transparentleaves:0 for opaque leaves or 1 for transparent leaves before Minecraft starts. Restart Minecraft after changing it; file-write status does not independently confirm the visual result.",
         gFastLeaves.load(std::memory_order_relaxed));
     addInfoNode(schema, "fast_leaves_status", "graphics", "Fast Leaves status",
                 fastLeavesStatusText());
