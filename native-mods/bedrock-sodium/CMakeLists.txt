@@ -40,6 +40,7 @@ add_library(bedrock_sodium SHARED
     src/main.cpp
     src/mod/BedrockSodium.cpp
     src/optimizer/DeviceProfile.cpp
+    src/optimizer/NativeRenderOptimizations.cpp
     src/optimizer/EntityCulling.cpp
 )
 
