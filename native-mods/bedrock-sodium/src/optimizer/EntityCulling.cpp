@@ -237,8 +237,12 @@ bool shouldCullActor(const void *actor, std::uint8_t shadowContext,
             delta.x * delta.x + delta.y * delta.y + delta.z * delta.z;
         const float perpendicularSquared = std::max(
             0.0f, totalDistanceSquared - forwardDistance * forwardDistance);
+        // Expand by the cone slope as well as by the AABB bound. This is
+        // deliberately loose: no portion of the bounded AABB may intersect
+        // the 85-degree cone before an actor is removed.
         const float allowedRadius =
-            forwardDistance * kConservativeConeTangent + radius;
+            forwardDistance * kConservativeConeTangent +
+            radius * (1.0f + kConservativeConeTangent);
         if (perpendicularSquared > allowedRadius * allowedRadius) return true;
     }
     return false;
@@ -344,10 +348,6 @@ void cameraRenderDetour(void *self, void *context,
     original(self, context, renderObject, clientInstance);
 }
 
-struct BuildImageRequest {
-    GameImage *image{};
-};
-
 bool validateTargetImage(GameImage &image) noexcept {
     if (!image.found || !image.buildIdMatches) return false;
     const uintptr_t vtable = image.base + kPlayerCameraVtable;
@@ -427,7 +427,7 @@ bool ensureInstalled() noexcept {
 
     gReady.store(true, std::memory_order_release);
     gInstallAttempted.store(true, std::memory_order_release);
-    gStatus = "Ready: exact 1.26.70 Player-camera hook installed. Conservative actor-queue culling is OFF until enabled.";
+    gStatus = "Ready: exact 1.26.70 Player-camera hook installed; conservative queue filter is active only while the saved toggle is ON.";
     return true;
 }
 
