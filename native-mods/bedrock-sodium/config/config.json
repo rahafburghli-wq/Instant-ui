@@ -17,5 +17,6 @@
   "vertex_array_bind_cache": true,
   "manual_framebuffer_cache_override": false,
   "framebuffer_bind_cache": true,
-  "fast_leaves": true
+  "fast_leaves": true,
+  "entity_frustum_culling": false
 }
