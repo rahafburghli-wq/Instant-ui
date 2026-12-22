@@ -78,7 +78,7 @@ template <> struct Schema<bedrock_sodium::SodiumPlusConfig> {
         if (name == "framebuffer_bind_cache")
             return {"Framebuffer Bind Cache", "Skip repeated OpenGL framebuffer binds when the cache is available and safe."};
         if (name == "fast_leaves")
-            return {"Fast Leaves", "Use opaque Bedrock leaves to reduce transparent-leaf rendering work. Applied before the next Minecraft startup."};
+            return {"Fast Leaves", "Writes Bedrock's gfx_transparentleaves preference before startup (0 = opaque, 1 = transparent). The status confirms the options file write, not the in-game visual result."};
         if (name == "entity_frustum_culling")
             return {"Experimental Entity Culling", "Conservative Player-camera actor-queue culling for the exact Bedrock 1.26.70.03_RC2 ARM64 build. OFF by default; never changes entity simulation."};
         if (name == "native_perspective_culling")
