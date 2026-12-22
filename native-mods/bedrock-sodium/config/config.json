@@ -18,5 +18,6 @@
   "manual_framebuffer_cache_override": false,
   "framebuffer_bind_cache": true,
   "fast_leaves": true,
-  "entity_frustum_culling": false
+  "entity_frustum_culling": false,
+  "native_perspective_culling": false
 }
