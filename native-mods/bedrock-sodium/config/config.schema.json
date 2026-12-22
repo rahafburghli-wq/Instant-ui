@@ -126,6 +126,12 @@
       "description": "Conservative Player-camera actor-queue culling for the exact Bedrock 1.26.70.03_RC2 ARM64 build. OFF by default; never changes entity simulation.",
       "type": "boolean",
       "default": false
+    },
+    "native_perspective_culling": {
+      "title": "Experimental Native Perspective Culling",
+      "description": "Uses Bedrock's verified native perspective chunk selector for the exact 1.26.70 ARM64 build. Does not change render distance. OFF by default and yielded to Catalyst.",
+      "type": "boolean",
+      "default": false
     }
   },
   "required": [
