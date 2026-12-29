@@ -274,6 +274,14 @@ jobs:
           $entryPath = Join-Path $packageDir $manifest.entry
           if (!(Test-Path $entryPath)) { throw "Native entry DLL missing: $entryPath" }
 
+          # LeviLamina requires native mod DLLs to export this exact marker,
+          # provided by ll/api/memory/MemoryOperators.h.
+          $exports = & llvm-readobj --coff-exports $entryPath 2>&1
+          if ($LASTEXITCODE -ne 0) { throw "Could not inspect Windows DLL exports with llvm-readobj." }
+          if (($exports -join [Environment]::NewLine) -notmatch "(?m)^\s*Name: ll_memory_operator_overrided\s*$") {
+            throw "Windows mod DLL does not export ll_memory_operator_overrided; LeviLamina will refuse to load it."
+          }
+
           # Package the exact same icon used by the Android LeviPack and catalog.
           $iconSource = "native-mods/bedrock-sodium/icon.png"
           $iconPath = Join-Path $packageDir "icon.png"
